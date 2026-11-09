@@ -1,4 +1,4 @@
-#include "Vertex.h"
+#include "Vertex/Vertex.h"
 
 Vertex::Vertex(glm::vec4 position, glm::vec3 normal, glm::vec2 uv, glm::vec4 color) : position(position), normal(normal), uv(uv), color(color)
 {
@@ -17,11 +17,16 @@ Vertex::~Vertex()
 Vertex Vertex::operator*(const glm::mat4 &matrix) const
 {
     glm::vec4 newPosition = matrix * position;
-    glm::vec3 newNormal = glm::normalize(glm::mat3(matrix) * normal);
-    return Vertex(newPosition, newNormal, uv, color);
+
+    return Vertex(newPosition, normal, uv, color);
 }
 
-Vertex Vertex::operator*=(const float scalar)
+Vertex Vertex::operator*(float scalar) const
+{
+    return Vertex(position * scalar, normal, uv, color);
+}
+
+Vertex& Vertex::operator*=(float scalar)
 {
     position *= scalar;
     return *this;

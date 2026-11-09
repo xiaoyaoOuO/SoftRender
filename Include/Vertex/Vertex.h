@@ -24,6 +24,11 @@ public:
         return color;
     }
 
+    // 将位置变换到矩阵所描述的空间中，并同时旋转法线
+    // （语义为 matrix * position，与 OpenGL 一致）。
     Vertex operator*(const glm::mat4& matrix) const;
-    Vertex operator*=(const float scalar);
+    // 返回一个位置按标量缩放后的副本。
+    Vertex operator*(float scalar) const;
+    // 就地缩放位置，用于透视除法（乘以 1/w）。
+    Vertex& operator*=(float scalar);
 };

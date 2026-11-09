@@ -1,0 +1,44 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 21,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "mingw64-release",
+      "displayName": "MSYS2 MinGW64 - 发布版（Release）",
+      "description": "Ninja + C:/msys64/mingw64 工具链（glm 与 SDL2 来自 MSYS2）",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/mingw64-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_CXX_COMPILER": "C:/msys64/mingw64/bin/g++.exe",
+        "CMAKE_MAKE_PROGRAM": "C:/msys64/mingw64/bin/ninja.exe"
+      }
+    },
+    {
+      "name": "mingw64-debug",
+      "displayName": "MSYS2 MinGW64 - 调试版（Debug）",
+      "description": "Ninja + C:/msys64/mingw64 工具链，带调试符号",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/mingw64-debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_CXX_COMPILER": "C:/msys64/mingw64/bin/g++.exe",
+        "CMAKE_MAKE_PROGRAM": "C:/msys64/mingw64/bin/ninja.exe"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "mingw64-release",
+      "configurePreset": "mingw64-release"
+    },
+    {
+      "name": "mingw64-debug",
+      "configurePreset": "mingw64-debug"
+    }
+  ]
+}

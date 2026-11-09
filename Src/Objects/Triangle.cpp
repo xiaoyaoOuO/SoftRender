@@ -1,10 +1,12 @@
-#include "Triangle.h"
+#include "Objects/Triangle.h"
 #include <glm/gtc/matrix_transform.hpp>
 
-std::vector<std::array<Vertex, 3>> Triangle::getVertices()
+std::vector<std::array<Vertex, 3>> Triangle::getVertices() const
 {
     std::vector<std::array<Vertex, 3>> vertices;
-    
+
+    // 模型矩阵：平移 -> 旋转（X、Y、Z）-> 缩放。按此顺序构建，
+    // 意味着旋转是绕物体自身的原点进行的。
     glm::mat4 modelMatrix = glm::mat4(1.0f);
     modelMatrix = glm::translate(modelMatrix, glm::vec3(position));
     modelMatrix = glm::rotate(modelMatrix, glm::radians(rotation.x), glm::vec3(1.0f, 0.0f, 0.0f));

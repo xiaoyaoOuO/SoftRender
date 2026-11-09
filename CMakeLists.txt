@@ -1,0 +1,149 @@
+cmake_minimum_required(VERSION 3.21)
+
+project(SoftRender VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+    set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS Debug Release RelWithDebInfo MinSizeRel)
+endif()
+
+# ---------------------------------------------------------------------------
+# 可执行文件
+# ---------------------------------------------------------------------------
+add_executable(SoftRender
+    Src/main.cpp
+    Src/World.cpp
+    Src/Camera/Camera.cpp
+    Src/Objects/Object.cpp
+    Src/Objects/Triangle.cpp
+    Src/Rasterizer/Rasterizer.cpp
+    Src/Screen/Screen.cpp
+    Src/Vertex/Vertex.cpp
+)
+
+target_include_directories(SoftRender PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Include")
+
+if(MSVC)
+    target_compile_options(SoftRender PRIVATE /W4)
+else()
+    target_compile_options(SoftRender PRIVATE -Wall -Wextra)
+endif()
+
+# 把可执行文件输出到 <build>/bin，并把 SDL2 运行时复制到它旁边。
+set_target_properties(SoftRender PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# ---------------------------------------------------------------------------
+# 第三方依赖
+# ---------------------------------------------------------------------------
+# 优先在所选编译器旁边查找头文件和库：这样 MSYS2 MinGW64 工具链
+# （C:/msys64/mingw64/bin/g++.exe）可以自己定位到依赖。
+get_filename_component(_compiler_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
+get_filename_component(_toolchain_prefix "${_compiler_dir}" DIRECTORY)
+
+set(_dependency_hints
+    "${_toolchain_prefix}"
+    "C:/msys64/mingw64"
+    "C:/msys64/ucrt64"
+    "$ENV{MSYS2_ROOT}/mingw64"
+    "$ENV{MSYS2_ROOT}/ucrt64"
+)
+
+# --- glm（仅头文件）--------------------------------------------------------
+find_package(glm CONFIG QUIET)
+if(TARGET glm::glm)
+    target_link_libraries(SoftRender PRIVATE glm::glm)
+    message(STATUS "glm: using CMake package")
+else()
+    find_path(GLM_INCLUDE_DIR NAMES glm/glm.hpp
+        HINTS ${_dependency_hints}
+        PATH_SUFFIXES include
+    )
+    if(NOT GLM_INCLUDE_DIR)
+        message(FATAL_ERROR
+            "glm was not found.\n"
+            "  MSYS2 MinGW64: pacman -S mingw-w64-x86_64-glm\n"
+            "  or configure with -DGLM_INCLUDE_DIR=<directory containing glm/glm.hpp>")
+    endif()
+    # 用普通 -I 而不是 -isystem：当 glm 位于编译器自己的前缀 include 目录
+    # （MSYS2 的布局）时，-isystem 会被排在 C++ 标准头文件之前，
+    # 破坏 libstdc++ 里 #include_next <math.h> 的查找。
+    target_include_directories(SoftRender PRIVATE "${GLM_INCLUDE_DIR}")
+    message(STATUS "glm: ${GLM_INCLUDE_DIR}")
+endif()
+
+# --- SDL2（窗口 / 画面呈现）-----------------------------------------------
+# 直接查找头文件和导入库，而不用 SDL2 的 CMake 包：在 MSYS2 上那个包会把
+# 工具链的整个 include 目录作为 SYSTEM 包含目录（-isystem）暴露出来，
+# 它会排在 C++ 标准库头文件之前，破坏它们 #include_next <math.h>/<stdlib.h> 的查找。
+find_path(SDL2_INCLUDE_DIR NAMES SDL.h
+    HINTS ${_dependency_hints}
+    PATH_SUFFIXES include/SDL2 include
+)
+find_library(SDL2_LIBRARY NAMES SDL2
+    HINTS ${_dependency_hints}
+    PATH_SUFFIXES lib
+)
+if(NOT SDL2_INCLUDE_DIR OR NOT SDL2_LIBRARY)
+    message(FATAL_ERROR
+        "SDL2 was not found.\n"
+        "  MSYS2 MinGW64: pacman -S mingw-w64-x86_64-SDL2\n"
+        "  or configure with -DSDL2_INCLUDE_DIR=<.../include/SDL2> -DSDL2_LIBRARY=<.../lib/libSDL2.dll.a>")
+endif()
+target_include_directories(SoftRender PRIVATE "${SDL2_INCLUDE_DIR}")
+target_link_libraries(SoftRender PRIVATE "${SDL2_LIBRARY}")
+message(STATUS "SDL2: ${SDL2_INCLUDE_DIR} / ${SDL2_LIBRARY}")
+
+# 程序自己提供普通的 main()；不要让 SDL2main 改写入口点。
+target_compile_definitions(SoftRender PRIVATE SDL_MAIN_HANDLED)
+
+if(MINGW)
+    # 静态链接 MinGW 运行时（libstdc++、libgcc、libwinpthread），
+    # 这样可执行文件旁边只需要一个 SDL2.dll。
+    target_link_options(SoftRender PRIVATE -static)
+endif()
+
+# 把 SDL2.dll 复制到可执行文件旁边，方便直接启动。
+if(WIN32)
+    find_file(SOFTRENDER_SDL2_DLL NAMES SDL2.dll
+        HINTS ${_dependency_hints}
+        PATH_SUFFIXES bin
+    )
+    if(SOFTRENDER_SDL2_DLL)
+        add_custom_command(TARGET SoftRender POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${SOFTRENDER_SDL2_DLL}"
+                "$<TARGET_FILE_DIR:SoftRender>/SDL2.dll"
+            COMMENT "Copying SDL2.dll next to SoftRender"
+        )
+        message(STATUS "SDL2 runtime: ${SOFTRENDER_SDL2_DLL}")
+    else()
+        message(WARNING
+            "SDL2.dll was not found. Add the MSYS2 MinGW64 bin directory to PATH "
+            "before running SoftRender.")
+    endif()
+endif()
+
+# ---------------------------------------------------------------------------
+# 便捷目标
+# ---------------------------------------------------------------------------
+add_custom_target(run
+    COMMAND "$<TARGET_FILE:SoftRender>"
+    DEPENDS SoftRender
+    WORKING_DIRECTORY "$<TARGET_FILE_DIR:SoftRender>"
+    USES_TERMINAL
+    COMMENT "Running SoftRender"
+)
+
+add_custom_target(screenshot
+    COMMAND "$<TARGET_FILE:SoftRender>" --headless --snapshot "${CMAKE_BINARY_DIR}/screenshot.ppm"
+    DEPENDS SoftRender
+    WORKING_DIRECTORY "$<TARGET_FILE_DIR:SoftRender>"
+    USES_TERMINAL
+    COMMENT "Rendering one frame to ${CMAKE_BINARY_DIR}/screenshot.ppm"
+)

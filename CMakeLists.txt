@@ -5,6 +5,7 @@ project(SoftRender VERSION 0.1.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
@@ -18,6 +19,7 @@ add_executable(SoftRender
     Src/main.cpp
     Src/World.cpp
     Src/Camera/Camera.cpp
+    Src/Color/Color.cpp
     Src/Objects/Object.cpp
     Src/Objects/Triangle.cpp
     Src/Rasterizer/Rasterizer.cpp
@@ -106,6 +108,19 @@ if(MINGW)
     # 静态链接 MinGW 运行时（libstdc++、libgcc、libwinpthread），
     # 这样可执行文件旁边只需要一个 SDL2.dll。
     target_link_options(SoftRender PRIVATE -static)
+
+    # 让链接器固定使用与编译器同目录的 ld.exe。
+    # 若 PATH 中别的 MSYS2 环境（例如 C:/msys64/ucrt64/bin）排在工具链前面，
+    # collect2 可能找到那个环境的 ld.exe，或让本工具链的 ld.exe 加载到那个
+    # 环境的 libwinpthread / libintl / libzstd 等 DLL；ABI 不匹配时 ld 会在
+    # “打印诊断信息”时直接崩溃，构建日志里只剩
+    #   collect2.exe: error: ld returned 5 exit status
+    # 而真正的链接错误（例如 multiple definition）被完全吞掉。
+    # -B 会进入 COMPILER_PATH，使 collect2 优先在该目录下找 ld，
+    # 从而加载它同目录里配套的 DLL。
+    if(_compiler_dir)
+        target_link_options(SoftRender PRIVATE "-B${_compiler_dir}/")
+    endif()
 endif()
 
 # 把 SDL2.dll 复制到可执行文件旁边，方便直接启动。

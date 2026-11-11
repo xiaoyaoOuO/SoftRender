@@ -17,8 +17,6 @@ void PrintUsage(const char* executable)
         << "Options:\n"
         << "  --width <pixels>     Framebuffer width  (default: 1280)\n"
         << "  --height <pixels>    Framebuffer height (default: 720)\n"
-        << "  --headless           Use SDL's dummy video driver (no window)\n"
-        << "  --snapshot <file>    Save the first frame as a PPM file and exit\n"
         << "  -h, --help           Show this help\n"
         << "\n"
         << "Close the window or press ESC to quit.\n";
@@ -34,21 +32,14 @@ int main(int argc, char** argv)
     {
         const std::string argument = argv[i];
 
-        if (argument == "--headless")
-        {
-            config.headless = true;
-        }
-        else if (argument == "--width" && i + 1 < argc)
+
+        if (argument == "--width" && i + 1 < argc)
         {
             config.width = std::atoi(argv[++i]);
         }
         else if (argument == "--height" && i + 1 < argc)
         {
             config.height = std::atoi(argv[++i]);
-        }
-        else if (argument == "--snapshot" && i + 1 < argc)
-        {
-            config.snapshotPath = argv[++i];
         }
         else if (argument == "-h" || argument == "--help")
         {

@@ -1,14 +1,15 @@
 #pragma once
 #include<glm/glm.hpp>
+#include "Color/Color.h"
 
 class Vertex{
 private:
     glm::vec4 position;   //齐次坐标系
     glm::vec3 normal;
     glm::vec2 uv;
-    glm::vec4 color;
+    Color color;
 public:
-    Vertex(glm::vec4 position, glm::vec3 normal, glm::vec2 uv, glm::vec4 color);
+    Vertex(glm::vec4 position, glm::vec3 normal, glm::vec2 uv, Color color);
     Vertex();
     ~Vertex();
     const inline glm::vec4& getPosition() const {
@@ -20,7 +21,7 @@ public:
     const inline glm::vec2& getUv() const {
         return uv;
     }
-    const inline glm::vec4& getColor() const {
+    const inline Color& getColor() const {
         return color;
     }
 

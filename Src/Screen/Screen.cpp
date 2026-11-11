@@ -55,22 +55,6 @@ void SetVideoDriverEnvironment(bool headless)
     }
 #endif
 }
-
-/// 把 [0, 1] 范围的浮点颜色通道先钳制、再四舍五入为字节。
-/// 由于第一次比较的副作用，NaN 会映射为 0。
-std::uint32_t ToByte(float value)
-{
-    if (!(value > 0.0f))
-    {
-        return 0u;
-    }
-    if (value >= 1.0f)
-    {
-        return 255u;
-    }
-    return static_cast<std::uint32_t>(std::lround(static_cast<double>(value) * 255.0));
-}
-
 } // 命名空间
 
 Screen::Screen() = default;
@@ -250,7 +234,7 @@ void Screen::RequestClose()
     shouldClose = true;
 }
 
-void Screen::Present(const std::vector<glm::vec4>& colorBuffer)
+void Screen::Present(const std::vector<glm::u8vec4>& colorBuffer)
 {
     if (!initialized || texture == nullptr || renderer == nullptr)
     {
@@ -274,11 +258,12 @@ void Screen::Present(const std::vector<glm::vec4>& colorBuffer)
     // RGBA 浮点 -> 0xAARRGGBB（小端下的 SDL_PIXELFORMAT_ARGB8888）。
     for (std::size_t i = 0; i < expectedPixels; ++i)
     {
-        const glm::vec4& color = colorBuffer[i];
-        const std::uint32_t r = ToByte(color.r);
-        const std::uint32_t g = ToByte(color.g);
-        const std::uint32_t b = ToByte(color.b);
-        pixels[i] = kOpaqueBlack | (r << 16) | (g << 8) | b;
+        const glm::u8vec4& color = colorBuffer[i];
+        const std::uint32_t a = color.a;
+        const std::uint32_t r = color.r;
+        const std::uint32_t g = color.g;
+        const std::uint32_t b = color.b;
+        pixels[i] = (a << 24) | (r << 16) | (g << 8) | b;  //ARGB8888
     }
 
     if (SDL_UpdateTexture(texture, nullptr, pixels.data(), width * static_cast<int>(sizeof(std::uint32_t))) != 0)

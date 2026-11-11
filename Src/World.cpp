@@ -12,10 +12,15 @@ namespace WorldConfig
     // 单步最长时长；窗口拖动或卡顿后避免动画跳变。
     constexpr float MAX_DELTA_TIME = 0.1f;
     // 测试场景的深色背景。
-    const glm::vec4 BACKGROUND_COLOR(0.08f, 0.09f, 0.11f, 1.0f);
+    const Color BACKGROUND_COLOR = Color::Black;
 
     bool IsInsideFrustum(const glm::vec4& position)
     {
+        if(abs(position.w) <= RasterizerUtils::EPSILON)
+        {
+            return false; // w = 0 的顶点位于无穷远处，无法判断是否在视锥内。
+        }
+
         // 简单的裁剪替代方案：只要有一个顶点位于 clip space 之外，整个三角形就被丢弃。
         return position.x >= -position.w && position.x <= position.w &&
             position.y >= -position.w && position.y <= position.w &&
@@ -131,9 +136,9 @@ void World::BuildScene()
     // 场景中只有一个三角形：顶端为红色，左下角为绿色，右下角为蓝色。
     // 其模型位置在相机前方三个单位处（z = -3）。
     auto triangle = std::make_shared<Triangle>(
-        Vertex(glm::vec4(0.0f, 1.0f, 0.0f, 1.0f), glm::vec3(0.0f, 0.0f, 1.0f), glm::vec2(0.5f, 1.0f), glm::vec4(1.0f, 0.0f, 0.0f, 1.0f)),
-        Vertex(glm::vec4(-1.0f, -0.7f, 0.0f, 1.0f), glm::vec3(0.0f, 0.0f, 1.0f), glm::vec2(0.0f, 0.0f), glm::vec4(0.0f, 1.0f, 0.0f, 1.0f)),
-        Vertex(glm::vec4(1.0f, -0.7f, 0.0f, 1.0f), glm::vec3(0.0f, 0.0f, 1.0f), glm::vec2(1.0f, 0.0f), glm::vec4(0.0f, 0.0f, 1.0f, 1.0f)));
+        Vertex(glm::vec4(0.0f, 1.0f, 0.0f, 1.0f), glm::vec3(0.0f, 0.0f, 1.0f), glm::vec2(0.5f, 1.0f), Color(255, 0, 0, 255)),
+        Vertex(glm::vec4(-1.0f, -0.7f, 0.0f, 1.0f), glm::vec3(0.0f, 0.0f, 1.0f), glm::vec2(0.0f, 0.0f), Color(0, 255, 0, 255)),
+        Vertex(glm::vec4(1.0f, -0.7f, 0.0f, 1.0f), glm::vec3(0.0f, 0.0f, 1.0f), glm::vec2(1.0f, 0.0f), Color(0, 0, 255, 255)));
     triangle->SetPosition(glm::vec4(0.0f, 0.0f, -3.0f, 1.0f));
     objects.push_back(triangle);
 }

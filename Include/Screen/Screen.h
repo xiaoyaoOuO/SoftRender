@@ -52,7 +52,7 @@ public:
     ///
     /// 当设置了 ScreenConfig::snapshotPath 时，第一个呈现的帧会被写入
     /// 该路径（二进制 PPM，P6），随后会请求关闭。
-    void Present(const std::vector<glm::vec4>& colorBuffer);
+    void Present(const std::vector<glm::u8vec4>& colorBuffer);
 
     /// 把最近呈现的帧写入二进制 PPM（P6）文件。
     bool SaveSnapshot(const std::string& path) const;

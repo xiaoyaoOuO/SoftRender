@@ -19,6 +19,7 @@ private:
 public:
     Color(uint8_t r, uint8_t g, uint8_t b, uint8_t a = 255);
     Color(glm::u8vec3 color, uint8_t a = 255);
+    Color(glm::u8vec4 pixelColor);
     Color();
 
     Color operator *(float scale) const;
@@ -38,6 +39,12 @@ public:
         );
         result.alpha = std::min(static_cast<int>(alpha) + static_cast<int>(other.alpha), 255);
         return result;
+    }
+
+    Color& operator +=(const Color& other)
+    {
+        *this = *this + other;
+        return *this;
     }
 
     glm::u8vec4 getPixelColor(ColorFormat format) const;

@@ -18,6 +18,12 @@ Color::Color(glm::u8vec3 color, uint8_t a)
     this->alpha = a;
 }
 
+Color::Color(glm::u8vec4 pixelColor)
+{
+    color = glm::u8vec3(pixelColor.r, pixelColor.g, pixelColor.b);
+    alpha = pixelColor.a;
+}
+
 Color::Color()
 {
     color = glm::u8vec3(0, 0, 0);

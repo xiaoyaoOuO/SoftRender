@@ -1,6 +1,9 @@
 #pragma once
 #include "glm/glm.hpp"
 #include "Vertex/Vertex.h"
+#include "Fragment/Fragment.h"
+#include "Objects/Light.h"
+#include "World.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -51,7 +54,9 @@ public:
 
     // 光栅化 NDC 空间中的三角形：position.xyz 应位于 [-1, 1]^3 内，
     // color 为需要插值的逐顶点颜色。
-    void Rasterize(const std::vector<std::array<Vertex, 3>>& triangles);
+    void Rasterize(const std::vector<std::array<VertexOut, 3>>& triangles);
+
+    void HandleLight(std::vector<Light>& lights,const glm::vec3& cameraPosition, const WorldLightConfig& lightConfig);
 
     int GetWidth() const;
     int GetHeight() const;
@@ -59,9 +64,20 @@ public:
     // 行主序的 RGBA 颜色缓冲，第 0 行是图像顶部那一行。
     const std::vector<glm::u8vec4>& GetColorBuffer() const;
 
+    bool IsOutsideScreen(const std::array<VertexOut, 3>& triangle) const;
+
+
+    /// @brief 将三角形的屏幕空间重心坐标转换为世界空间位置。
+    /// @param triangle 三角形的三个顶点，包含世界空间位置。
+    /// @param ScreenSpaceweights 屏幕空间的重心坐标。
+    /// @param inv_w 透视除法的倒数，用于从 NDC 空间恢复到世界空间。
+    /// @return 
+    glm::vec4 GetVertexWorldPosition(const std::array<VertexOut, 3>& triangle, const std::array<float,3>& ScreenSpaceweights) const;
+
 private:
     std::vector<glm::u8vec4> colorBuffer; // 存储像素颜色的帧缓冲
     std::vector<float> depthBuffer; // 存储 NDC 深度值的深度缓冲
+    std::unordered_map<std::size_t, Fragment> fragmentBuffer; // 存储片段信息的缓冲
 
     int width;  // 帧缓冲宽度
     int height; // 帧缓冲高度

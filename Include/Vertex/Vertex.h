@@ -33,3 +33,13 @@ public:
     // 就地缩放位置，用于透视除法（乘以 1/w）。
     Vertex& operator*=(float scalar);
 };
+
+class VertexOut{
+public:
+    glm::vec4 clipSpacePosition; //裁剪空间坐标
+    glm::vec4 worldPosition; //世界坐标
+    glm::vec3 worldNormal; //世界法线
+    glm::vec2 uv; //纹理坐标
+    float inv_w; //透视除法的倒数
+    Color color; //颜色
+};

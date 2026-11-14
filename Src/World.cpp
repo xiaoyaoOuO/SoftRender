@@ -95,7 +95,7 @@ void World::Tick(float deltaTime)
     // 视图投影变换：世界空间 -> 裁剪空间。
     const glm::mat4 viewProjectionMatrix = camera.getProjectionMatrix() * camera.getViewMatrix();
 
-    std::vector<std::array<Vertex, 3>> ndcTriangles;
+    std::vector<std::array<VertexOut, 3>> ndcTriangles;
     ndcTriangles.reserve(worldTriangles.size());
     for (auto& triangle : worldTriangles)
     {
@@ -115,17 +115,24 @@ void World::Tick(float deltaTime)
             continue;
         }
 
+        std::array<VertexOut, 3> ndcTriangle;
         // 透视除法：裁剪空间 -> 归一化设备坐标（NDC）。
-        for (Vertex& vertex : transformedTriangle)
+        for (int i = 0; i < 3; ++i)
         {
-            vertex *= 1.0f / vertex.getPosition().w;
+            Vertex vertex = transformedTriangle[i];
+            ndcTriangle[i].inv_w = 1.0f / vertex.getPosition().w;
+            ndcTriangle[i].clipSpacePosition = transformedTriangle[i].getPosition() * ndcTriangle[i].inv_w;
+            ndcTriangle[i].worldPosition = triangle[i].getPosition();
+            ndcTriangle[i].worldNormal = triangle[i].getNormal();
+            ndcTriangle[i].uv = triangle[i].getUv();
+            ndcTriangle[i].color = triangle[i].getColor();
         }
-
-        ndcTriangles.push_back(transformedTriangle);
+        ndcTriangles.push_back(ndcTriangle);
     }
 
     rasterizer.Clear(WorldConfig::BACKGROUND_COLOR);
     rasterizer.Rasterize(ndcTriangles);
+    rasterizer.HandleLight(lights, camera.GetPosition(), lightConfig); // 处理光照
     screen.Present(rasterizer.GetColorBuffer());
 }
 

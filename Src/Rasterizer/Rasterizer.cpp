@@ -1,5 +1,4 @@
 #include "Rasterizer/Rasterizer.h"
-
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -40,7 +39,7 @@ void Rasterizer::Clear(const Color& color)
     std::fill(depthBuffer.begin(), depthBuffer.end(), RasterizerUtils::MAX_DEPTH);
 }
 
-void Rasterizer::Rasterize(const std::vector<std::array<Vertex, 3>> &triangles)
+void Rasterizer::Rasterize(const std::vector<std::array<VertexOut, 3>> &triangles)
 {
     const float halfWidth = static_cast<float>(width) * 0.5f;
     const float halfHeight = static_cast<float>(height) * 0.5f;
@@ -53,16 +52,7 @@ void Rasterizer::Rasterize(const std::vector<std::array<Vertex, 3>> &triangles)
         std::array<Color, 3> colors;
 
         // 简单的裁剪替代方案：只要有一个顶点位于 NDC 立方体之外，整个三角形就被丢弃
-        bool isOutside = false;
-        for (int i = 0; i < 3; ++i)
-        {
-            const glm::vec4& ndc = triangle[i].getPosition();
-            if (ndc.x < -1.0f || ndc.x > 1.0f || ndc.y < -1.0f || ndc.y > 1.0f || ndc.z < -1.0f || ndc.z > 1.0f)
-            {
-                isOutside = true;
-                break;
-            }
-        }
+        bool isOutside = IsOutsideScreen(triangle);
         if (isOutside)
         {
             continue;
@@ -72,12 +62,12 @@ void Rasterizer::Rasterize(const std::vector<std::array<Vertex, 3>> &triangles)
         // NDC 的 +Y 向上，而帧缓冲的行向下，因此需要翻转 Y。
         for (int i = 0; i < 3; ++i)
         {
-            const glm::vec4& ndc = triangle[i].getPosition();
+            const glm::vec4& ndc = triangle[i].clipSpacePosition;
             screenPositions[i] = glm::vec2(
                 (ndc.x + 1.0f) * halfWidth,
                 (1.0f - ndc.y) * halfHeight);
             depths[i] = ndc.z;
-            colors[i] = triangle[i].getColor();
+            colors[i] = triangle[i].color;
         }
 
         // 计算屏幕空间包围盒并钳制到帧缓冲范围内
@@ -134,12 +124,50 @@ void Rasterizer::Rasterize(const std::vector<std::array<Vertex, 3>> &triangles)
                                         color2.getPixelColor(ColorFormat::RGBA8888) +
                                         color3.getPixelColor(ColorFormat::RGBA8888);
                     pixel.a = 255;
-                    colorBuffer[index] = pixel;
+                    glm::vec4 worldPosition = GetVertexWorldPosition(triangle, {w0, w1, w2});
+                    fragmentBuffer[index] = Fragment(worldPosition, glm::vec3(0.0f), pixel);  //现在还没有normal，等导入model之后会有的
                 }
             }
         }
     }
 }
+
+void Rasterizer::HandleLight(std::vector<Light> &lights, const glm::vec3 &cameraPosition, const WorldLightConfig &lightConfig)
+{
+    //环境光没有合适的地方，先放这吧
+    const Color EnvironmentLight = lightConfig.EnvironmentColor * lightConfig.EnvironmentIntensity * lightConfig.K_Environment;
+    for(std::pair<const std::size_t, Fragment>& fragmentPair : fragmentBuffer)
+    {
+        const std::size_t index = fragmentPair.first;
+        Fragment& fragment = fragmentPair.second;
+
+        // 计算光照
+        Color finalColor = fragment.getColor();
+        for(const Light& light : lights){
+            float inv_distance = 1.f / glm::length(light.GetPosition() - fragment.getWorldPosition());
+
+            // 计算光照强度
+            float lightIntensity = light.getIntensity() * inv_distance;
+
+            glm::vec3 lightDir = glm::normalize(light.GetPosition() - fragment.getWorldPosition());
+            glm::vec3 viewDir = glm::normalize(cameraPosition - glm::vec3(fragment.getWorldPosition()));
+            glm::vec3 HalfVector = glm::normalize(lightDir + viewDir);
+
+            // 计算漫反射分量
+            float diffuseFactor = std::max(glm::dot(fragment.getWorldNormal(), lightDir), 0.0f);
+            Color diffuseColor = light.getColor() * diffuseFactor * lightIntensity * lightConfig.K_Diffuse;
+
+            // 计算镜面反射分量
+            float specularFactor = std::pow(std::max(glm::dot(fragment.getWorldNormal(), HalfVector), 0.0f), 32.0f); // 32 是高光的粗糙度，可以根据需要调整
+            Color specularColor = light.getColor() * specularFactor * lightIntensity * lightConfig.K_Specular;
+
+            finalColor += diffuseColor + specularColor + EnvironmentLight;
+
+            colorBuffer[index] = finalColor.getPixelColor(ColorFormat::RGBA8888);
+        }
+    }
+}
+
 
 int Rasterizer::GetWidth() const
 {
@@ -154,4 +182,30 @@ int Rasterizer::GetHeight() const
 const std::vector<glm::u8vec4>& Rasterizer::GetColorBuffer() const
 {
     return colorBuffer;
+}
+
+bool Rasterizer::IsOutsideScreen(const std::array<VertexOut, 3> &triangle) const
+{
+    // 简单的裁剪替代方案：只要有一个顶点位于 NDC 立方体之外，整个三角形就被丢弃
+    for (int i = 0; i < 3; ++i)
+    {
+        const glm::vec4& ndc = triangle[i].clipSpacePosition;
+        if (ndc.x < -1.0f || ndc.x > 1.0f || ndc.y < -1.0f || ndc.y > 1.0f || ndc.z < -1.0f || ndc.z > 1.0f)
+        {
+            return true; // 顶点在屏幕外
+        }
+    }
+    return false; // 所有顶点都在屏幕内
+}
+
+glm::vec4 Rasterizer::GetVertexWorldPosition(const std::array<VertexOut, 3> &triangle, const std::array<float, 3> &ScreenSpaceweights) const
+{
+    float w0 = ScreenSpaceweights[0] * triangle[0].inv_w;
+    float w1 = ScreenSpaceweights[1] * triangle[1].inv_w;
+    float w2 = ScreenSpaceweights[2] * triangle[2].inv_w;
+    float inv_sum = 1.f / (w0 + w1 + w2);
+    if (inv_sum > RasterizerUtils::EPSILON){
+        return (triangle[0].worldPosition * w0 + triangle[1].worldPosition * w1 + triangle[2].worldPosition * w2) * inv_sum;
+    }
+    return glm::vec4();
 }

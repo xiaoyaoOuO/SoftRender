@@ -25,6 +25,8 @@ void Rasterizer::Resize(int newWidth, int newHeight)
     const std::size_t pixelCount = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
     colorBuffer.assign(pixelCount, glm::u8vec4(0, 0, 0, 255));
     depthBuffer.assign(pixelCount, RasterizerUtils::MAX_DEPTH);
+    // 尺寸变化后旧的片段坐标已失效，一并丢弃。
+    fragmentBuffer.clear();
 }
 
 void Rasterizer::Clear(const Color& color)
@@ -37,6 +39,8 @@ void Rasterizer::Clear(const Color& color)
 
     std::fill(colorBuffer.begin(), colorBuffer.end(), color.getPixelColor(ColorFormat::RGBA8888));
     std::fill(depthBuffer.begin(), depthBuffer.end(), RasterizerUtils::MAX_DEPTH);
+
+    fragmentBuffer.clear();
 }
 
 void Rasterizer::Rasterize(const std::vector<std::array<VertexOut, 3>> &triangles)
@@ -46,7 +50,7 @@ void Rasterizer::Rasterize(const std::vector<std::array<VertexOut, 3>> &triangle
 
     for (const auto& triangle : triangles)
     {
-        // 屏幕空间坐标 (x, y)、用于插值的 NDC 深度以及顶点颜色。
+        // 屏幕空间坐标 (x, y)、用于插值的 NDC 深度、顶点颜色以及世界空间法线。
         std::array<glm::vec2, 3> screenPositions;
         std::array<float, 3> depths;
         std::array<Color, 3> colors;
@@ -116,16 +120,17 @@ void Rasterizer::Rasterize(const std::vector<std::array<VertexOut, 3>> &triangle
                 {
                     depthBuffer[index] = pixelDepth;
                     // 逐通道线性插值：三个顶点的颜色分别乘以自己的重心坐标
-                    // 权重后相加（三个权重之和为 1）。
                     Color color1 = colors[0] * w0;
                     Color color2 = colors[1] * w1;
                     Color color3 = colors[2] * w2;
-                    glm::u8vec4 pixel = color1.getPixelColor(ColorFormat::RGBA8888) +
-                                        color2.getPixelColor(ColorFormat::RGBA8888) +
-                                        color3.getPixelColor(ColorFormat::RGBA8888);
-                    pixel.a = 255;
+                    Color pixel = color1 + color2 + color3;
+                    
                     glm::vec4 worldPosition = GetVertexWorldPosition(triangle, {w0, w1, w2});
-                    fragmentBuffer[index] = Fragment(worldPosition, glm::vec3(0.0f), pixel);  //现在还没有normal，等导入model之后会有的
+
+                    // 透视校正插值世界空间法线
+                    glm::vec3 worldNormal = GetVertexWorldNormal(triangle, {w0, w1, w2});
+
+                    fragmentBuffer[index] = Fragment(worldPosition, worldNormal, pixel);
                 }
             }
         }
@@ -134,37 +139,50 @@ void Rasterizer::Rasterize(const std::vector<std::array<VertexOut, 3>> &triangle
 
 void Rasterizer::HandleLight(std::vector<Light> &lights, const glm::vec3 &cameraPosition, const WorldLightConfig &lightConfig)
 {
-    //环境光没有合适的地方，先放这吧
-    const Color EnvironmentLight = lightConfig.EnvironmentColor * lightConfig.EnvironmentIntensity * lightConfig.K_Environment;
-    for(std::pair<const std::size_t, Fragment>& fragmentPair : fragmentBuffer)
+    // 环境光与具体光源无关：颜色转成 [0, 1] 的浮点系数，整帧只需准备一次。
+    const glm::vec3& environmentColor = lightConfig.EnvironmentColor.getLinearColor();
+    const glm::vec3 environmentTerm = environmentColor * (lightConfig.K_Environment * lightConfig.EnvironmentIntensity);
+
+    for (std::pair<const std::size_t, Fragment>& fragmentPair : fragmentBuffer)
     {
         const std::size_t index = fragmentPair.first;
-        Fragment& fragment = fragmentPair.second;
+        const Fragment& fragment = fragmentPair.second;
 
-        // 计算光照
-        Color finalColor = fragment.getColor();
-        for(const Light& light : lights){
-            float inv_distance = 1.f / glm::length(light.GetPosition() - fragment.getWorldPosition());
+        // 材质基色
+        const glm::vec3& baseColor = fragment.getColor().getLinearColor();
 
-            // 计算光照强度
-            float lightIntensity = light.getIntensity() * inv_distance;
+        const glm::vec3 position = glm::vec3(fragment.getWorldPosition());
+        glm::vec3 normal = glm::normalize(fragment.getWorldNormal());
+        const glm::vec3 viewDir = glm::normalize(cameraPosition - position);
 
-            glm::vec3 lightDir = glm::normalize(light.GetPosition() - fragment.getWorldPosition());
-            glm::vec3 viewDir = glm::normalize(cameraPosition - glm::vec3(fragment.getWorldPosition()));
-            glm::vec3 HalfVector = glm::normalize(lightDir + viewDir);
+        // 环境光只加一次（不放在光源循环里）。
+        glm::vec3 diffuseTerm(0.0f);
+        glm::vec3 specularTerm(0.0f);
+        for (const Light& light : lights)
+        {
+            const glm::vec3 toLight = glm::vec3(light.GetPosition()) - position;
+            const float distance = std::max(glm::length(toLight), 1e-4f);
+            const glm::vec3 lightDir = toLight / distance;
+            const float attenuation = light.getIntensity() / distance;
 
-            // 计算漫反射分量
-            float diffuseFactor = std::max(glm::dot(fragment.getWorldNormal(), lightDir), 0.0f);
-            Color diffuseColor = light.getColor() * diffuseFactor * lightIntensity * lightConfig.K_Diffuse;
+            const glm::vec3& lightColor = light.getColor().getLinearColor();
 
-            // 计算镜面反射分量
-            float specularFactor = std::pow(std::max(glm::dot(fragment.getWorldNormal(), HalfVector), 0.0f), 32.0f); // 32 是高光的粗糙度，可以根据需要调整
-            Color specularColor = light.getColor() * specularFactor * lightIntensity * lightConfig.K_Specular;
+            // 漫反射（乘性叠加到基色上，避免加法饱和成纯白）。
+            const float nDotL = std::max(glm::dot(normal, lightDir), 0.0f);
+            diffuseTerm += baseColor * lightColor * (nDotL * attenuation * lightConfig.K_Diffuse);
 
-            finalColor += diffuseColor + specularColor + EnvironmentLight;
-
-            colorBuffer[index] = finalColor.getPixelColor(ColorFormat::RGBA8888);
+            // Blinn-Phong 镜面反射。
+            glm::vec3 halfVector = glm::normalize(lightDir + viewDir);
+            
+            const float specularFactor = std::pow(std::max(glm::dot(normal, halfVector), 0.0f), 64.0f);
+            specularTerm += lightColor * (specularFactor * attenuation * lightConfig.K_Specular);
         }
+
+        const glm::vec3 ambientTerm = baseColor * environmentTerm;
+        const glm::vec3 result = glm::clamp(ambientTerm + diffuseTerm + specularTerm, 0.0f, 1.0f);
+        // 颜色缓冲存的是 u8vec4，最后统一转回 Color（alpha = 255）。
+        const Color finalColor(result, 1.f);
+        colorBuffer[index] = finalColor.getPixelColor(ColorFormat::RGBA8888);
     }
 }
 
@@ -208,4 +226,16 @@ glm::vec4 Rasterizer::GetVertexWorldPosition(const std::array<VertexOut, 3> &tri
         return (triangle[0].worldPosition * w0 + triangle[1].worldPosition * w1 + triangle[2].worldPosition * w2) * inv_sum;
     }
     return glm::vec4();
+}
+
+glm::vec3 Rasterizer::GetVertexWorldNormal(const std::array<VertexOut, 3> &triangle, const std::array<float, 3> &ScreenSpaceweights) const
+{
+    float w0 = ScreenSpaceweights[0] * triangle[0].inv_w;
+    float w1 = ScreenSpaceweights[1] * triangle[1].inv_w;
+    float w2 = ScreenSpaceweights[2] * triangle[2].inv_w;
+    float inv_sum = (w0 + w1 + w2);
+    if (inv_sum > RasterizerUtils::EPSILON){
+        return glm::normalize((triangle[0].worldNormal * w0 + triangle[1].worldNormal * w1 + triangle[2].worldNormal * w2) * inv_sum);
+    }
+    return glm::vec3();
 }

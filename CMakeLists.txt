@@ -20,10 +20,14 @@ add_executable(SoftRender
     Src/World.cpp
     Src/Camera/Camera.cpp
     Src/Color/Color.cpp
+    Src/Fragment/Fragment.cpp
+    Src/Objects/Light.cpp
+    Src/Objects/Model.cpp
     Src/Objects/Object.cpp
     Src/Objects/Triangle.cpp
     Src/Rasterizer/Rasterizer.cpp
     Src/Screen/Screen.cpp
+    Src/Utility/ObjLoader.cpp
     Src/Vertex/Vertex.cpp
 )
 
@@ -147,6 +151,8 @@ endif()
 # ---------------------------------------------------------------------------
 # 便捷目标
 # ---------------------------------------------------------------------------
+# 注意：这里的工作目录是 exe 所在目录（<build>/bin）；ObjLoader 会从该目录
+# 向上逐级查找 assets/，所以不需要额外复制资源。
 add_custom_target(run
     COMMAND "$<TARGET_FILE:SoftRender>"
     DEPENDS SoftRender

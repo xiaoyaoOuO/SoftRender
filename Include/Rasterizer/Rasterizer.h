@@ -3,11 +3,13 @@
 #include "Vertex/Vertex.h"
 #include "Fragment/Fragment.h"
 #include "Objects/Light.h"
-#include "World.h"
+#include "Light/LightConfig.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <limits>
+#include <unordered_map>
 #include <vector>
 
 class RasterizerUtils
@@ -73,6 +75,9 @@ public:
     /// @param inv_w 透视除法的倒数，用于从 NDC 空间恢复到世界空间。
     /// @return 
     glm::vec4 GetVertexWorldPosition(const std::array<VertexOut, 3>& triangle, const std::array<float,3>& ScreenSpaceweights) const;
+
+    //基本同上
+    glm::vec3 GetVertexWorldNormal(const std::array<VertexOut, 3>& triangle, const std::array<float, 3>& ScreenSpaceweights) const;
 
 private:
     std::vector<glm::u8vec4> colorBuffer; // 存储像素颜色的帧缓冲

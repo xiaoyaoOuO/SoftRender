@@ -110,14 +110,21 @@ bool Screen::Initialize(const ScreenConfig& config)
         return false;
     }
 
-    // 首选路径：让 SDL 挑选最合适的渲染器（优先硬件，软件作为
-    // 回退）。如果这样失败，就显式请求软件渲染器；"dummy" 无窗口
-    // 驱动最终使用的也是它。
-    renderer = SDL_CreateRenderer(window, -1, 0);
-    if (renderer == nullptr)
+    // 有窗口时首选路径：让 SDL 挑选最合适的渲染器（优先硬件，软件作为回退）。
+    // 无窗口（--headless / dummy 驱动）时直接请求软件渲染器：硬件驱动在这里
+    // 一定会失败，逐个探测反而会白等几百毫秒（快照模式常用于 CI）。
+    if (config.headless)
     {
-        SDL_ClearError();
         renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
+    }
+    else
+    {
+        renderer = SDL_CreateRenderer(window, -1, 0);
+        if (renderer == nullptr)
+        {
+            SDL_ClearError();
+            renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
+        }
     }
     if (renderer == nullptr)
     {
@@ -184,6 +191,8 @@ void Screen::Shutdown()
     height = 0;
     initialized = false;
     shouldClose = false;
+    snapshotWritten = false;
+    snapshotFailed = false;
 }
 
 bool Screen::IsInitialized() const
@@ -234,6 +243,11 @@ void Screen::RequestClose()
     shouldClose = true;
 }
 
+bool Screen::SnapshotFailed() const
+{
+    return snapshotFailed;
+}
+
 void Screen::Present(const std::vector<glm::u8vec4>& colorBuffer)
 {
     if (!initialized || texture == nullptr || renderer == nullptr)
@@ -282,6 +296,9 @@ void Screen::Present(const std::vector<glm::u8vec4>& colorBuffer)
         return;
     }
     SDL_RenderPresent(renderer);
+
+    // --snapshot：把第一帧写盘，然后请求关闭（见 SaveConfiguredSnapshot）。
+    SaveConfiguredSnapshot();
 }
 
 bool Screen::SaveSnapshot(const std::string& path) const
@@ -351,14 +368,23 @@ int Screen::GetHeight() const
 
 void Screen::SaveConfiguredSnapshot()
 {
-    if (config.snapshotPath.empty())
+    if (config.snapshotPath.empty() || snapshotWritten)
     {
         return;
     }
+    // 只尝试一次：失败也要退出，否则无窗口（headless）模式下会一直渲染下去。
+    snapshotWritten = true;
 
     if (SaveSnapshot(config.snapshotPath))
     {
         std::cout << "Saved snapshot to " << config.snapshotPath << "\n";
-        std::cout.flush();
     }
+    else
+    {
+        snapshotFailed = true;
+        std::cerr << "Screen: failed to save snapshot to '" << config.snapshotPath << "'\n";
+    }
+    std::cout.flush();
+    // 快照模式下渲染完第一帧就退出。
+    RequestClose();
 }

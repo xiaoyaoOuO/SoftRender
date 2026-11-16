@@ -1,5 +1,6 @@
 #pragma once
 #include <glm/glm.hpp>
+#include <algorithm>
 #include <cstdint>
 
 enum class ColorFormat
@@ -14,12 +15,11 @@ enum class ColorFormat
 
 class Color{
 private:
-    glm::u8vec3 color;
-    uint8_t alpha;
+    glm::vec3 color;     //线性空间颜色用于计算
+    float alpha;
 public:
-    Color(uint8_t r, uint8_t g, uint8_t b, uint8_t a = 255);
-    Color(glm::u8vec3 color, uint8_t a = 255);
-    Color(glm::u8vec4 pixelColor);
+    Color(float r, float g, float b, float a = 1.0f);
+    Color(glm::vec3 linearColor, float alpha = 1.0f);
     Color();
 
     Color operator *(float scale) const;
@@ -32,12 +32,12 @@ public:
     Color operator +(const Color& other) const
     {
         Color result;
-        result.color = glm::u8vec3(
-            static_cast<uint8_t>(std::clamp(static_cast<int>(color.r) + static_cast<int>(other.color.r), 0, 255)),
-            static_cast<uint8_t>(std::clamp(static_cast<int>(color.g) + static_cast<int>(other.color.g), 0, 255)),
-            static_cast<uint8_t>(std::clamp(static_cast<int>(color.b) + static_cast<int>(other.color.b), 0, 255))
+        result.color = glm::vec3(
+            std::clamp(color.r + other.color.r, 0.f, 1.f),
+            std::clamp(color.g + other.color.g, 0.f, 1.f),
+            std::clamp(color.b + other.color.b, 0.f, 1.f)
         );
-        result.alpha = std::min(static_cast<int>(alpha) + static_cast<int>(other.alpha), 255);
+        result.alpha = std::min(static_cast<float>(alpha) + static_cast<float>(other.alpha), 1.0f);
         return result;
     }
 
@@ -48,7 +48,8 @@ public:
     }
 
     glm::u8vec4 getPixelColor(ColorFormat format) const;
-    uint8_t getAlpha() const { return alpha; }   
+    const glm::vec3& getLinearColor() const { return color; }
+    float getAlpha() const { return alpha; }   
     
     static const Color Black;
     static const Color White;

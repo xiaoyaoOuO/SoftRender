@@ -16,9 +16,15 @@ Vertex::~Vertex()
 
 Vertex Vertex::operator*(const glm::mat4 &matrix) const
 {
-    glm::vec4 newPosition = matrix * position;
+    // 位置保持齐次坐标（不在这里做透视除法）。
+    const glm::vec4 newPosition = matrix * position;
 
-    return Vertex(newPosition, normal, uv, color);
+    // 法线使用法线矩阵变换：mat3(transpose(inverse(matrix)))，
+    // 这样非均匀缩放时法线仍然垂直于变换后的表面。
+    const glm::mat3 normalMatrix = glm::mat3(glm::transpose(glm::inverse(matrix)));
+    const glm::vec3 newNormal = glm::normalize(normalMatrix * normal);
+
+    return Vertex(newPosition, newNormal, uv, color);
 }
 
 Vertex Vertex::operator*(float scalar) const

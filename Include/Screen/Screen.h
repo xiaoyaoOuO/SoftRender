@@ -46,6 +46,9 @@ public:
     bool ShouldClose() const;
     void RequestClose();
 
+    /// 是否已经请求过快照、但写盘失败（--snapshot 路径不可写时用于返回非零退出码）。
+    bool SnapshotFailed() const;
+
     /// 上传并显示一帧 RGBA 图像。
     /// @param colorBuffer 行主序，第一行为顶部，像素数恰好为 width * height，
     ///        各分量范围为 [0, 1]。超出范围的值会被钳制。
@@ -66,6 +69,10 @@ private:
     int height = 0;
     bool initialized = false;
     bool shouldClose = false;
+    /// 是否已经把快照写盘（--snapshot 只写第一帧）。
+    bool snapshotWritten = false;
+    /// 快照写盘是否失败过（影响进程退出码）。
+    bool snapshotFailed = false;
 
     SDL_Window* window = nullptr;
     SDL_Renderer* renderer = nullptr;

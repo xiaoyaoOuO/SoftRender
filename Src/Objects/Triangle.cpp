@@ -18,10 +18,6 @@ std::vector<std::array<Vertex, 3>> Triangle::getVertices() const
     Vertex transformedV2 = v2 * modelMatrix;
     Vertex transformedV3 = v3 * modelMatrix;
 
-    transformedV1.setWorldPosition(transformedV1.getPosition());
-    transformedV2.setWorldPosition(transformedV2.getPosition());
-    transformedV3.setWorldPosition(transformedV3.getPosition());
-
     vertices.push_back({ transformedV1, transformedV2, transformedV3 });
     return vertices;
 }

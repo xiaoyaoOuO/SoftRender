@@ -7,6 +7,10 @@
 - Windows + [MSYS2](https://www.msys2.org/) 的 **MinGW64** 工具链（GCC 14+）
 - CMake 3.21+
 - glm（header-only）与 SDL2
+- 图片解码：`third_party/stb/stb_image.h`（v2.30，已 vendored 进仓库，**不需要额外安装**）
+
+> 第三方依赖只有 glm / SDL2 需要 `pacman` 安装；stb_image 是单头文件、随仓库一起分发，
+> 离线也能构建（版本 / 来源 / sha256 见 `third_party/stb/README.md`）。
 
 在 MSYS2 终端里安装依赖（一次性）：
 
@@ -46,7 +50,8 @@ cmake --build build
 ## 运行
 
 ```powershell
-# 打开窗口实时显示（关闭窗口或按 ESC 退出）
+# 打开窗口实时显示（关闭窗口或按 ESC 退出）；左上角会显示实时帧率
+# （形如 "FPS 23.0  43.5 ms"）
 .\build\mingw64-release\bin\SoftRender.exe
 
 # 或者使用 CMake 的便捷目标
@@ -60,6 +65,10 @@ cmake --build --preset mingw64-release --target run
 | `--width <px>` / `--height <px>` | 内部分辨率（默认 1280x720），窗口可自由拉伸缩放 |
 | `--headless` | 使用 SDL 的 dummy 视频驱动，不弹窗（适合 CI / 无桌面环境） |
 | `--snapshot <file.ppm>` | 渲染第一帧并保存为二进制 PPM（P6），然后退出 |
+| `--time <seconds>` | 动画起始时刻（秒，≥0）：首帧旋转角 = 30°/s × time。用于确定性快照与 A/B 对比 |
+| `--no-texture` | 关闭贴图采样，只按顶点色渲染（A/B 回归用） |
+| `--debug-uv` | 把透视校正后的 UV 当颜色输出（R=u、G=v）并跳过光照，用于排查 UV 方向/插值 |
+| `--benchmark <frames>` | headless 连渲 N 帧并打印平均毫秒/帧，然后退出（不能与 `--snapshot` 同用） |
 | `-h`, `--help` | 帮助 |
 
 > 快照写盘失败（例如目标目录不存在）时进程退出码为 `1`，成功为 `0`，方便 CI/脚本判定。
@@ -90,30 +99,74 @@ python -c "from PIL import Image; Image.open('frame.ppm').save('frame.png')"
   窗口缩放使用 `SDL_RenderSetLogicalSize`，保持画面比例（黑边填充）。
 - **OBJ 加载**：`ObjLoader` 解析 `.obj` 的 `v` / `vt` / `vn` / `f`（支持
   `v`、`v/vt`、`v//vn`、`v/vt/vn` 四种索引形式和负索引，多边形面做扇形三角化），
-  以及 `usemtl` / `mtllib` / `o`；`.mtl` 解析 `newmtl` / `Ka` / `Kd` / `Ks` / `Ns` /
-  `map_Kd`。材质漫反射色 `Kd` 直接作为顶点颜色。模型空间包围盒会一并算出来。
+  以及 `usemtl` / `mtllib` / `o` / `g`；`.mtl` 解析 `newmtl` / `Ka` / `Kd` / `Ks` /
+  `Ns` / `map_Kd`。每个三角形同时记录一个材质下标（`triangleMaterialIndices`，与
+  `triangles` 等长），材质漫反射色 `Kd` 作为顶点色。模型空间包围盒会一并算出来。
+- **贴图与材质**：
+  - `Texture2D`（`Include/Texture/Texture.h`）用 vendored `stb_image` 解码 PNG/JPG/…，
+    统一转成 RGB8；解码后预生成完整 **mip 链**（每级 2x2 box 下采样），采样为
+    **三线性过滤**（逐级双线性 + clamp + 半纹素中心 `u*w-0.5 / v*h-0.5`，相邻级按 lod
+    小数部分混合），`v=0` 指向图像顶部行；无效贴图返回洋红色。
+  - **LOD 由屏幕空间 UV 导数解析计算**（在光栅化阶段用透视校正属性的重心坐标导数
+    求出 `du/dx`、`dv/dx` 等，取 `lod = log2(max texel/像素)`），所以贴图缩小时不再
+    出现闪烁/摩尔纹；退化 UV（导数为 0）自然落在 lod 0。
+  - `Material`（`Include/Material/Material.h`）持有 `Ka/Kd/Ks/Ns`、`map_Kd` 声明路径和
+    解码后的贴图（`shared_ptr<Texture2D>`）；`ComputeAlbedo(顶点色, uv, lod) = 顶点色 × 贴图采样`
+    （无贴图时退化为顶点色）。
+  - 贴图**按材质绑定**（不是按物体）：`ObjLoader` 解析完成后只对“被三角形引用且声明了
+    `map_Kd`”的材质解码贴图（同路径去重共享），加载失败只 warning 并回退顶点色。
+    `assets/mary/mary.mtl` 已补回缺失的 `newmtl MC003_Kozakura_Mari` + `map_Kd`；
+    围裙中央 「202」 贴片（材质 `材质`，UV 退化）不挂贴图，继续走 `Kd` 纯色路径。
+  - `ObjLoader` 在解析 `vt` 时统一做一次 `v = 1 - v`（OBJ/OpenGL 的 `v` 以图像底部为
+    原点），下游统一约定 `v=0` 指向图像顶部——只翻转这一次，避免上下颠倒。
 - **模型物体**：`Model` 持有加载结果，`getVertices()` 把模型空间三角形乘上模型矩阵
   （平移 -> 旋转 XYZ -> 缩放，与 `Triangle` 一致）并返回世界空间顶点；`Vertex::operator*`
-  用逆转置（法线矩阵）同步变换法线，因此光照在非均匀缩放下也正确。
+  用逆转置（法线矩阵）同步变换法线，因此光照在非均匀缩放下也正确。`Object` 提供
+  `GetTriangleMaterial(i)`（默认 `nullptr`），`Model` 用面级材质下标查表实现。
 - **场景**：`World::BuildScene` 加载 `assets/mary/mary.obj`，摆到相机前方并绕 Y 轴缓慢
   旋转；配一盏主光（右上前方）和一盏冷色补光。加载失败时回退到彩色测试三角形并在
-  控制台报错。
+  控制台报错；成功时打印每个材质的 `map_Kd`/贴图尺寸摘要，便于确认贴图是否加载成功。
 - **光栅化管线**：模型矩阵 → 视图投影矩阵 → 透视除法 → 视口变换 → 包围盒遍历 +
-  边函数重心坐标 → 深度测试 → 颜色/法线插值（法线用 1/w 透视校正）→ 片段 →
-  Blinn-Phong 光照 → 颜色缓冲。光栅化通过 `area` 的符号同时支持顺、逆时针两种绕序。
+  边函数重心坐标 → 深度测试 → 颜色/法线/UV 插值（法线、UV 都用 `inv_w` 透视校正）→
+  片段（世界位置/法线/UV/材质/顶点色）→ Blinn-Phong 光照（`albedo = 顶点色 × 贴图`）→
+  颜色缓冲。光栅化通过 `area` 的符号同时支持顺、逆时针两种绕序。
 - **光照**：`Rasterizer::HandleLight` 用乘性 Blinn-Phong：环境光 + 各点光源的
   漫反射/镜面反射累加后钳制到 [0, 1]，避免白色材质被加法叠加饱和成纯白剪影。
+  有贴图的材质参与环境光/漫反射的基色是 `albedo`，镜面反射仍用光源颜色。
+- **抗锯齿与后处理**（只作用于正常着色，`--debug-uv` 保持原始数据以便排查）：
+  - 片元按光栅化顺序紧凑存放（像素 → 槽位索引表），比哈希表少了每帧约 9 万次
+    哈希与随机访问，光照阶段也按光栅序遍历，缓存更友好。
+  - `FillIsolatedBackgroundHoles()`：模型由多个分离壳体拼成，接缝处可能留下 1px
+    未被覆盖的像素（背景漏出 → 黑点/黑虚线）；对“自身无片元、四邻域都有片元”的
+    像素用四邻域颜色平均补上。
+  - `ApplyAntiAliasing()`：简化版 FXAA，按亮度二阶差分判断边缘方向，沿边缘做
+    1-2-3-2-1 加权平均并按对比强度混合（只扫描模型包围盒附近），显著减轻轮廓
+    锯齿与旋转时的边缘“爬行”。
+- **帧率显示**：窗口模式左上角显示实时 `FPS xx.x  yy.y ms`（0.5s 滑动窗口统计）；
+  纯 SDL 层绘制（自写 5x7 位图字体，不依赖 SDL_ttf），不写进 CPU 颜色缓冲，
+  所以 `--snapshot` 的 PPM 不受影响。
+- **调试开关**：`--time`（确定性首帧时刻）、`--no-texture`（素模 A/B）、
+  `--debug-uv`（R=u、G=v 直出）、`--benchmark <N>`（headless 连渲取平均 ms/帧）。
 
 ## 已知限制 / 下一步
 
-- **纹理采样还没有实现**：`ObjLoader` 会解析 `map_Kd` 并保留路径，但光栅化器只使用
-  材质漫反射色，没有 UV 采样。另外 `assets/mary/mary.mtl` 本身**没有 `map_Kd` 行**
-  （Blender 导出时丢了贴图引用），所以目前 mary 显示为素模；`MC003_Kozakura_Mari.png`
-  的文件名和 obj 里第一个 `usemtl MC003_Kozakura_Mari` 同名，下一步可以在金属性里
-  接上这张图并实现纹理采样。
+- **过滤**：已实现 mip 链 + 三线性，但没有各向异性过滤——裙摆/蕾丝等细长条带在
+  掠射角下仍可能有轻微拉花；再加各向异性是可选的下一步。
+- **抗锯齿**：用的是后处理（简化 FXAA），不是 MSAA/SSAA；边缘会略微变软，
+  但成本只有约 3 ms/帧。需要更高质量可以替换为 2x/4x MSAA（渲染器结构需调整）。
+- **色彩空间**：`Texture2D::Sample` 返回 sRGB 显示值，不做 sRGB→线性转换，与现有
+  `Kd`/光照/背景“全链路无 gamma”保持一致（贴图会比原图略暗，属预期）；正确的线性化 +
+  输出编码是独立课题。
+- **贴图格式**：统一解码为 RGB8（丢弃 alpha），暂不支持透明/镂空、`map_Ks` / `map_Bump` /
+  法线贴图、`repeat` 寻址（本资产 UV 全在 [0,1]，clamp 足够）。
 - 裁剪：目前只完整保留三个顶点都位于 NDC 立方体内的三角形，跨视锥的三角形会被丢弃，
   后续可以补上视锥体裁剪（6 个裁剪平面 / Sutherland-Hodgman）。
-- 尚未实现：纹理、背面剔除、MSAA、摄像机交互控制、多材质批次合并。
+- 尚未实现：背面剔除、摄像机交互控制、多材质批次合并、多线程。
 - mary 模型的 mtl 里两个材质同名（Blender 导出问题），同名材质按「后定义覆盖」处理；
-  obj 第一个 `usemtl MC003_Kozakura_Mari` 在 mtl 中不存在，这类缺失材质回退为白色。
+  obj 里被引用但 mtl 中不存在的材质会合成默认白色材质。`Color::ToVertexColor` 的
+  归一化缺陷已修（Kd 以 [0,1] 存入顶点色），因此围裙「202」现在显示为蓝色。
+  模型里还有约 1500 个三角形 UV 面积小于 1 个纹素（Blender 导出瑕疵），它们会采样到
+  贴图上相近的像素，属于资产问题，渲染器只能尽量让结果稳定（mip 后基本不可见）。
+- 性能：1280×720 headless 下单帧约 43–45 ms（≈23 FPS），其中光栅化+光照约 35 ms，
+  裂缝修补+抗锯齿约 3 ms；`--benchmark` 可复测。
 - `SDL2.dll` 会随构建自动复制；若手动移动 exe，请把它一起带走。

@@ -1,34 +1,29 @@
 #pragma once
 #include <array>
 #include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <string>
 #include <vector>
 
 #include "glm/glm.hpp"
 #include "Color/Color.h"
+#include "Material/Material.h"
 #include "Vertex/Vertex.h"
 
-// .mtl 材质中当前渲染管线会用到的子集。
-// 纹理（map_Kd）只记录路径：渲染器还没有纹理采样，顶点颜色用的是漫反射色 Kd。
-struct ObjMaterial
-{
-    std::string name;
-    glm::vec3 ambient{1.0f, 1.0f, 1.0f};  // Ka
-    glm::vec3 diffuse{1.0f, 1.0f, 1.0f};  // Kd
-    glm::vec3 specular{0.0f, 0.0f, 0.0f}; // Ks
-    float shininess = 1.0f;               // Ns
-    std::string diffuseTexture;           // map_Kd（当前未采样，仅保留信息）
+// 贴图按“材质”绑定（不是按物体）：同一个模型的不同材质可以各自持有不同贴图。
+using ObjMaterial = Material;
 
-    // 把 Kd 从 [0, 1] 映射成顶点颜色 [0, 255]（越界钳制）。
-    Color ToVertexColor() const;
-};
+// triangleMaterialIndices 里的哨兵值：该三角形没有引用任何材质
+inline constexpr std::uint32_t kNoMaterial = std::numeric_limits<std::uint32_t>::max();
 
 // 一次 OBJ 加载的结果。三角形顶点位于模型空间（还没有乘模型矩阵）。
 struct ObjMesh
 {
     std::string name;
     std::vector<std::array<Vertex, 3>> triangles;
-    std::vector<ObjMaterial> materials; // 被 usemtl 真正引用到的材质（含为缺失材质合成的默认材质）
+    std::vector<std::uint32_t> triangleMaterialIndices;// 与 triangles 等长：第 i 个三角形使用的材质下标（对应 materials）
+    std::vector<std::shared_ptr<Material>> materials; // 被 usemtl 真正引用到的材质（含为缺失材质合成的默认材质）
     glm::vec3 boundsMin{0.0f};
     glm::vec3 boundsMax{0.0f};
     std::size_t skippedFaceCount = 0; // 因索引越界/格式错误被跳过的面数（正常情况下是 0）
@@ -41,6 +36,9 @@ struct ObjMesh
 // OBJ 加载器。支持 .obj 的一个实用子集：
 //   v / vt / vn、f（三角形或多边形，会扇形三角化，支持负索引）、
 //   usemtl / mtllib（材质库）、o / g（对象名）、# 注释与 s（忽略）。
+// 材质库的 Ka/Kd/Ks/Ns/map_Kd 会被读进 Material；解析完成后只对“被三角形引用
+// 且声明了 map_Kd”的材质解码贴图（同一路径只解码一次），加载失败只 warning，
+// 模型仍以顶点色渲染。
 class ObjLoader
 {
 public:

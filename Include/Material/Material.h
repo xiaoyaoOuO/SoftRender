@@ -1,0 +1,61 @@
+#pragma once
+#include <memory>
+#include <string>
+
+#include <glm/glm.hpp>
+
+#include "Color/Color.h"
+
+class Texture2D;
+
+// 渲染材质：漫反射色 Kd（可叠加贴图 map_Kd）、环境色 Ka、高光 Ks 与光泽度 Ns。
+// 贴图按“材质”绑定（不是按物体）：同一次模型加载里，不同材质可以各自持有不同贴图，
+// 也可以共享同一张（多个材质引用同一个 shared_ptr）。
+// 生命周期：贴图由材质以 shared_ptr 持有；VertexOut / Fragment 只保存非拥有指针。
+class Material
+{
+public:
+    Material() = default;
+    explicit Material(const std::string& name);
+
+    const std::string& GetName() const { return name; }
+    void SetName(const std::string& newName) { name = newName; }
+
+    const glm::vec3& GetAmbient() const { return ambient; }   // Ka
+    const glm::vec3& GetDiffuse() const { return diffuse; }   // Kd
+    const glm::vec3& GetSpecular() const { return specular; } // Ks
+    float GetShininess() const { return shininess; }          // Ns
+
+    void SetAmbient(const glm::vec3& newAmbient) { ambient = newAmbient; }
+    void SetDiffuse(const glm::vec3& newDiffuse) { diffuse = newDiffuse; }
+    void SetSpecular(const glm::vec3& newSpecular) { specular = newSpecular; }
+    void SetShininess(float newShininess) { shininess = newShininess; }
+
+    // map_Kd 的原始声明（相对 .mtl 的路径），保留用于日志 / 调试；空 = 没有贴图声明。
+    const std::string& GetDiffuseTexturePath() const { return diffuseTexturePath; }
+    void SetDiffuseTexturePath(const std::string& newPath) { diffuseTexturePath = newPath; }
+
+    // 绑定解码后的贴图（传 nullptr 表示解绑）；由模型加载器在解析完成后统一加载并绑定。
+    void SetDiffuseTexture(std::shared_ptr<Texture2D> texture);
+    // 非拥有指针，可直接放进 Fragment / VertexOut；返回 nullptr 表示该材质没有可用贴图。
+    const Texture2D* GetDiffuseTexture() const { return diffuseTexture.get(); }
+    bool HasDiffuseTexture() const;
+
+    // 漫反射基色 albedo：无贴图时就是传入的顶点色（Kd tint，保持旧管线的行为）；
+    // 有贴图时是 顶点色 × 贴图采样（逐通道相乘）；贴图无效时退化为顶点色。
+    // uvLod 是三线性采样的 mip 级别（由光栅化阶段按屏幕空间 UV 导数算出），
+    // 0 表示全分辨率；贴图内部会自行 clamp 到有效范围。
+    glm::vec3 ComputeAlbedo(const glm::vec3& vertexColor, const glm::vec2& uv, float uvLod = 0.0f) const;
+
+    // Kd -> 顶点色，量级是 [0, 1]。
+    Color ToVertexColor() const;
+
+private:
+    std::string name;
+    glm::vec3 ambient{1.0f, 1.0f, 1.0f};  // Ka
+    glm::vec3 diffuse{1.0f, 1.0f, 1.0f};  // Kd
+    glm::vec3 specular{0.0f, 0.0f, 0.0f}; // Ks
+    float shininess = 1.0f;               // Ns
+    std::string diffuseTexturePath;       // map_Kd 原始声明
+    std::shared_ptr<Texture2D> diffuseTexture; // 解码后的贴图；空 = 无贴图或加载失败
+};

@@ -1,12 +1,16 @@
 #include "World.h"
 
+#include "Material/Material.h"
 #include "Objects/Model.h"
 #include "Objects/Triangle.h"
+#include "Texture/Texture.h"
 #include "Utilty/ObjLoader.h"
 
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstddef>
+#include <cstdio>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -17,6 +21,8 @@ namespace WorldConfig
     constexpr float ROTATION_SPEED_DEGREES = 30.0f;
     // 单步最长时长；窗口拖动或卡顿后避免动画跳变。
     constexpr float MAX_DELTA_TIME = 0.1f;
+    // 帧率统计窗口（秒）：窗口越长数字越稳定，越短越灵敏。
+    constexpr double FPS_STATISTICS_WINDOW_SECONDS = 0.5;
     // 测试场景的深色背景。
     const Color BACKGROUND_COLOR = Color::Black;
 
@@ -46,6 +52,26 @@ namespace WorldConfig
             position.y >= -position.w && position.y <= position.w &&
             position.z >= -position.w && position.z <= position.w;
     }
+
+    // 材质名可能包含非 ASCII（中文）字符：Windows 控制台默认按 GBK 解释 UTF-8 字节会乱码，
+    // 因此只在名字是纯可打印 ASCII 时才原样打印，否则用占位符。
+    bool IsPrintableAscii(const std::string& text)
+    {
+        for (const char character : text)
+        {
+            const unsigned char value = static_cast<unsigned char>(character);
+            if (value < 0x20u || value > 0x7Eu)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    std::string DescribeMaterialName(const std::string& name)
+    {
+        return IsPrintableAscii(name) ? ("'" + name + "'") : "(non-ASCII name)";
+    }
 }
 
 World::World()
@@ -68,6 +94,10 @@ bool World::Initialize(const ScreenConfig& config)
     // 投影矩阵取决于帧缓冲的宽高比，
     camera.SetAspectRatio(static_cast<float>(screen.GetWidth()) / static_cast<float>(screen.GetHeight()));
 
+    // --time：让动画从指定时刻开始（首帧旋转角 = 30°/s × startTime）。
+    elapsedTime = startTimeSpecified ? startTime : 0.0f;
+    firstTick = true;
+
     BuildScene();
     return true;
 }
@@ -82,6 +112,9 @@ void World::Run()
         const Clock::time_point currentTime = Clock::now();
         const float frameSeconds = std::chrono::duration<float>(currentTime - previousTime).count();
         previousTime = currentTime;
+
+        // HUD 统计用未钳制的真实帧时长（卡顿才不会被 0.1s 的钳制掩盖）。
+        UpdateFrameStatistics(frameSeconds);
 
         // 两端都做钳制：时钟回跳不能让物体倒退，长时间卡顿也不能让物体瞬移。
         Tick(std::clamp(frameSeconds, 0.0f, WorldConfig::MAX_DELTA_TIME));
@@ -98,6 +131,50 @@ bool World::SnapshotFailed() const
     return screen.SnapshotFailed();
 }
 
+void World::SetStartTime(float seconds)
+{
+    // 解析层的非法值（负数/非数字）已在 main.cpp 拒绝；这里再做一次防御性钳制。
+    startTime = seconds >= 0.0f ? seconds : 0.0f;
+    startTimeSpecified = true;
+}
+
+void World::UpdateFrameStatistics(float frameSeconds)
+{
+    // 时钟精度不足时可能测到 0 或负值，跳过以避免除零。
+    if (frameSeconds <= 0.0f)
+    {
+        return;
+    }
+
+    statisticsWindowSeconds += static_cast<double>(frameSeconds);
+    ++statisticsWindowFrames;
+    if (statisticsWindowSeconds < WorldConfig::FPS_STATISTICS_WINDOW_SECONDS)
+    {
+        return;
+    }
+
+    // 一个窗口结束：用「帧数 / 窗口时长」和「窗口时长 / 帧数」更新显示值，
+    // 而不是每帧刷新，数字才不会抖动。
+    displayFps = static_cast<float>(static_cast<double>(statisticsWindowFrames) / statisticsWindowSeconds);
+    displayFrameMilliseconds = static_cast<float>(statisticsWindowSeconds * 1000.0 /
+                                                  static_cast<double>(statisticsWindowFrames));
+    statisticsWindowSeconds = 0.0;
+    statisticsWindowFrames = 0;
+    statisticsValid = true;
+}
+
+std::string World::FormatHudText() const
+{
+    char text[64];
+    const int length = std::snprintf(text, sizeof(text), "FPS %.1f  %.1f ms",
+                                     static_cast<double>(displayFps), static_cast<double>(displayFrameMilliseconds));
+    if (length <= 0)
+    {
+        return std::string();
+    }
+    return std::string(text);
+}
+
 void World::Tick(float deltaTime)
 {
     screen.PollEvents();
@@ -106,7 +183,13 @@ void World::Tick(float deltaTime)
         return;
     }
 
-    elapsedTime += deltaTime;
+    // --time 指定起始时刻时，首帧严格停在起始时刻（不叠加启动瞬间测到的
+    // 极小 delta），这样同一时刻的快照才能逐像素复现；默认路径行为不变。
+    if (!(startTimeSpecified && firstTick))
+    {
+        elapsedTime += deltaTime;
+    }
+    firstTick = false;
 
     // 动画：场景里的物体都绕自身 Y 轴缓慢旋转（演示用）。
     for (auto& object : objects)
@@ -114,56 +197,65 @@ void World::Tick(float deltaTime)
         object->SetRotation(glm::vec3(0.0f, WorldConfig::ROTATION_SPEED_DEGREES * elapsedTime, 0.0f));
     }
 
-    // 模型变换：收集每个物体的世界空间三角形。
-    std::vector<std::array<Vertex, 3>> worldTriangles;
-    for (auto& object : objects)
-    {
-        const std::vector<std::array<Vertex, 3>> objectTriangles = object->getVertices();
-        worldTriangles.insert(worldTriangles.end(), objectTriangles.begin(), objectTriangles.end());
-    }
-
     // 视图投影变换：世界空间 -> 裁剪空间。
     const glm::mat4 viewProjectionMatrix = camera.getProjectionMatrix() * camera.getViewMatrix();
 
+    // 模型变换 + 视图投影：逐物体、逐三角形处理
     std::vector<std::array<VertexOut, 3>> ndcTriangles;
-    ndcTriangles.reserve(worldTriangles.size());
-    for (auto& triangle : worldTriangles)
+    for (auto& object : objects)
     {
-        // 这里只需要变换位置（法线已经是世界空间的，不需要再变一次），
-        const std::array<glm::vec4, 3> clipPositions = {
-            viewProjectionMatrix * triangle[0].getPosition(),
-            viewProjectionMatrix * triangle[1].getPosition(),
-            viewProjectionMatrix * triangle[2].getPosition()
-        };
+        const std::vector<std::array<Vertex, 3>> objectTriangles = object->getVertices();
+        ndcTriangles.reserve(ndcTriangles.size() + objectTriangles.size());
 
-        // 丢弃存在相机后方顶点的三角形（简单的裁剪替代方案，
-        // NDC 之外的三角形由光栅化器丢弃）。
-        bool behindCamera = WorldConfig::IsInsideFrustum(clipPositions[0]) == false ||
-                             WorldConfig::IsInsideFrustum(clipPositions[1]) == false ||
-                             WorldConfig::IsInsideFrustum(clipPositions[2]) == false;
-        if (behindCamera)
+        for (std::size_t triangleIndex = 0; triangleIndex < objectTriangles.size(); ++triangleIndex)
         {
-            continue;
-        }
+            const std::array<Vertex, 3>& triangle = objectTriangles[triangleIndex];
 
-        std::array<VertexOut, 3> ndcTriangle;
-        // 透视除法：裁剪空间 -> 归一化设备坐标（NDC）。
-        for (int i = 0; i < 3; ++i)
-        {
-            ndcTriangle[i].inv_w = 1.0f / clipPositions[i].w;
-            ndcTriangle[i].clipSpacePosition = clipPositions[i] * ndcTriangle[i].inv_w;
-            // getVertices() 已按 Object 的约定返回世界空间位置/法线，这里直接透传。
-            ndcTriangle[i].worldPosition = triangle[i].getPosition();
-            ndcTriangle[i].worldNormal = triangle[i].getNormal();
-            ndcTriangle[i].uv = triangle[i].getUv();
-            ndcTriangle[i].color = triangle[i].getColor();
+            // 这里只需要变换位置（法线已经是世界空间的，不需要再变一次），
+            const std::array<glm::vec4, 3> clipPositions = {
+                viewProjectionMatrix * triangle[0].getPosition(),
+                viewProjectionMatrix * triangle[1].getPosition(),
+                viewProjectionMatrix * triangle[2].getPosition()
+            };
+
+            // 丢弃存在相机后方顶点的三角形（简单的裁剪替代方案，
+            // NDC 之外的三角形由光栅化器丢弃）。
+            bool behindCamera = WorldConfig::IsInsideFrustum(clipPositions[0]) == false ||
+                                 WorldConfig::IsInsideFrustum(clipPositions[1]) == false ||
+                                 WorldConfig::IsInsideFrustum(clipPositions[2]) == false;
+            if (behindCamera)
+            {
+                continue;
+            }
+
+            std::array<VertexOut, 3> ndcTriangle;
+            // 透视除法：裁剪空间 -> 归一化设备坐标（NDC）。
+            for (int i = 0; i < 3; ++i)
+            {
+                ndcTriangle[i].inv_w = 1.0f / clipPositions[i].w;
+                ndcTriangle[i].clipSpacePosition = clipPositions[i] * ndcTriangle[i].inv_w;
+                // getVertices() 已按 Object 的约定返回世界空间位置/法线，这里直接透传。
+                ndcTriangle[i].worldPosition = triangle[i].getPosition();
+                ndcTriangle[i].worldNormal = triangle[i].getNormal();
+                ndcTriangle[i].uv = triangle[i].getUv();
+                // 材质是面级属性：同一三角形的三个顶点共享同一个材质指针。
+                ndcTriangle[i].material = object->GetTriangleMaterial(triangleIndex);
+                ndcTriangle[i].color = triangle[i].getColor();
+            }
+            ndcTriangles.push_back(ndcTriangle);
         }
-        ndcTriangles.push_back(ndcTriangle);
     }
 
     rasterizer.Clear(WorldConfig::BACKGROUND_COLOR);
     rasterizer.Rasterize(ndcTriangles);
-    rasterizer.HandleLight(lights, camera.GetPosition(), lightConfig); // 处理光照
+    // 处理光照；--debug-uv 打开时光照阶段直接把 UV 当颜色输出并跳过光照。
+    rasterizer.HandleLight(lights, camera.GetPosition(), lightConfig);
+
+    if (statisticsValid)
+    {
+        screen.SetHudText(FormatHudText());
+    }
+
     screen.Present(rasterizer.GetColorBuffer());
 }
 
@@ -193,6 +285,38 @@ void World::BuildScene()
             std::cout << "World: warning: " << mesh.skippedFaceCount
                       << " malformed faces were skipped" << std::endl;
         }
+
+        // 材质 / 贴图摘要：贴图按材质绑定，这里是验收贴图是否加载成功的第一关。
+        // 材质名可能是 UTF-8 中文，控制台会乱码，所以只原样打印纯 ASCII 的名字。
+        std::size_t texturedMaterialCount = 0;
+        for (std::size_t materialIndex = 0; materialIndex < mesh.materials.size(); ++materialIndex)
+        {
+            const Material* material = mesh.materials[materialIndex].get();
+            const std::string materialName = WorldConfig::DescribeMaterialName(material->GetName());
+            const std::string& texturePath = material->GetDiffuseTexturePath();
+
+            if (material->HasDiffuseTexture())
+            {
+                ++texturedMaterialCount;
+                const Texture2D* texture = material->GetDiffuseTexture();
+                std::cout << "World: material[" << materialIndex << "] " << materialName
+                          << " texture '" << texturePath << "' ("
+                          << texture->GetWidth() << "x" << texture->GetHeight() << ")" << std::endl;
+            }
+            else if (!texturePath.empty())
+            {
+                std::cout << "World: material[" << materialIndex << "] " << materialName
+                          << " texture '" << texturePath
+                          << "' failed to load, use vertex color" << std::endl;
+            }
+            else
+            {
+                std::cout << "World: material[" << materialIndex << "] " << materialName
+                          << " (no map_Kd, use vertex color)" << std::endl;
+            }
+        }
+        std::cout << "World: mary textures loaded: " << texturedMaterialCount << "/"
+                  << mesh.materials.size() << " materials" << std::endl;
     }
     else
     {

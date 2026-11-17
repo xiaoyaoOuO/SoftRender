@@ -1,5 +1,7 @@
 #include "Objects/Object.h"
 
+#include "Material/Material.h"
+
 Object::Object() : position(glm::vec4(0.0f, 0.0f, 0.0f, 1.0f)), rotation(glm::vec3(0.0f, 0.0f, 0.0f)), scale(glm::vec3(1.0f, 1.0f, 1.0f))
 {
 
@@ -7,6 +9,13 @@ Object::Object() : position(glm::vec4(0.0f, 0.0f, 0.0f, 1.0f)), rotation(glm::ve
 
 Object::~Object()
 {
+}
+
+const Texture2D* Object::GetTriangleDiffuseTexture(std::size_t triangleIndex) const
+{
+    // 默认实现（基类虚函数）返回 nullptr，因此无材质的物体走顶点色路径。
+    const Material* material = GetTriangleMaterial(triangleIndex).get();
+    return (material != nullptr) ? material->GetDiffuseTexture() : nullptr;
 }
 
 void Object::SetPosition(const glm::vec4& newPosition)

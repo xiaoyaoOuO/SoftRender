@@ -21,17 +21,26 @@ add_executable(SoftRender
     Src/Camera/Camera.cpp
     Src/Color/Color.cpp
     Src/Fragment/Fragment.cpp
+    Src/Material/Material.cpp
     Src/Objects/Light.cpp
     Src/Objects/Model.cpp
     Src/Objects/Object.cpp
     Src/Objects/Triangle.cpp
     Src/Rasterizer/Rasterizer.cpp
     Src/Screen/Screen.cpp
+    Src/Texture/Texture.cpp
     Src/Utility/ObjLoader.cpp
+    Src/Utility/StbImageImpl.cpp
     Src/Vertex/Vertex.cpp
 )
 
 target_include_directories(SoftRender PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Include")
+
+# vendored 第三方头：用 SYSTEM 引入，让 stb_image.h 自身的警告不进入 -Wall -Wextra
+# 的项目警告里。该目录只含 stb 头文件，不会像 MSYS2 前缀 include 那样干扰
+# #include_next <math.h> 的查找（对比下方 glm/SDL2 的注释）。
+target_include_directories(SoftRender SYSTEM PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb")
 
 if(MSVC)
     target_compile_options(SoftRender PRIVATE /W4)

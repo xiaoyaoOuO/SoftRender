@@ -1,6 +1,7 @@
 #pragma once
 #include<glm/glm.hpp>
 #include "Color/Color.h"
+#include <memory>
 
 class Vertex{
 private:
@@ -34,12 +35,15 @@ public:
     Vertex& operator*=(float scalar);
 };
 
+class Material; //前向声明：VertexOut 只保存非拥有指针，不延长材质/贴图的生命周期。
+
 class VertexOut{
 public:
     glm::vec4 clipSpacePosition; //裁剪空间坐标
     glm::vec4 worldPosition; //世界坐标
     glm::vec3 worldNormal; //世界法线
     glm::vec2 uv; //纹理坐标
+    std::shared_ptr<const Material> material = nullptr;
     float inv_w; //透视除法的倒数
     Color color; //颜色
 };

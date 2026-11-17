@@ -60,6 +60,11 @@ public:
     /// 把最近呈现的帧写入二进制 PPM（P6）文件。
     bool SaveSnapshot(const std::string& path) const;
 
+    /// 设置窗口左上角 HUD 文本（空字符串表示不显示）。
+    /// HUD 只在 SDL 渲染层绘制，不会写进 CPU 侧 pixels 缓冲，
+    /// 因此不影响 SaveSnapshot / --snapshot 的 PPM 输出。
+    void SetHudText(const std::string& text);
+
     int GetWidth() const;
     int GetHeight() const;
 
@@ -80,6 +85,22 @@ private:
 
     /// 最近呈现的帧，ARGB8888 格式，用于生成快照。
     std::vector<std::uint32_t> pixels;
+
+    /// 当前 HUD 文本；空字符串表示不显示。
+    std::string hudText;
+    /// 已经光栅化并上传到 hudTexture 的文本：文本不变时直接复用纹理。
+    std::string hudUploadedText;
+    /// HUD 的 CPU 侧像素缓冲（ARGB8888，含 1 像素黑描边，缩放前的原始尺寸）。
+    std::vector<std::uint32_t> hudBuffer;
+    /// HUD 纹理：按文本尺寸创建并复用，文本宽度变化时才重建。
+    SDL_Texture* hudTexture = nullptr;
+    int hudTextureWidth = 0;
+    int hudTextureHeight = 0;
+
+    /// 把 hudText 光栅化成 5x7 位图（白字 + 1px 黑描边）并上传到 hudTexture。
+    void BuildHudTexture();
+    /// 在 Present 里把 hudTexture 放大 2x 画到窗口左上角（纯 SDL 层绘制）。
+    void DrawHud();
 
     void SaveConfiguredSnapshot();
 };

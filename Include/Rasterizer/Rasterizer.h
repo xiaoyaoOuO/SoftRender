@@ -8,8 +8,9 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
-#include <unordered_map>
+#include <utility>
 #include <vector>
 
 class RasterizerUtils
@@ -19,6 +20,8 @@ public:
     static inline const float EPSILON = 1e-5f;
     // 深度缓冲的“无穷远”初始值（值越小表示越近）。
     static inline const float MAX_DEPTH = std::numeric_limits<float>::max();
+    // 片元索引表里的哨兵：该像素没有片元。
+    static inline const std::uint32_t NO_FRAGMENT = std::numeric_limits<std::uint32_t>::max();
 
     // 屏幕空间中三角形 (a, b, p) 的有符号面积（面积的两倍）。
     // 其符号表示三角形的绕序。
@@ -58,6 +61,7 @@ public:
     // color 为需要插值的逐顶点颜色。
     void Rasterize(const std::vector<std::array<VertexOut, 3>>& triangles);
 
+    // debugUv 为 true 时直接把 UV 当成颜色输出并跳过光照（--debug-uv 调试用）。
     void HandleLight(std::vector<Light>& lights,const glm::vec3& cameraPosition, const WorldLightConfig& lightConfig);
 
     int GetWidth() const;
@@ -79,10 +83,30 @@ public:
     //基本同上
     glm::vec3 GetVertexWorldNormal(const std::array<VertexOut, 3>& triangle, const std::array<float, 3>& ScreenSpaceweights) const;
 
+    // 与 GetVertexWorldPosition 相同的 inv_w 透视校正，用于纹理坐标插值；
+    glm::vec2 GetVertexUv(const std::array<VertexOut, 3>& triangle, const std::array<float, 3>& ScreenSpaceweights) const;
+
 private:
+    // 后处理抗锯齿（FXAA 简化版）：按亮度检测边缘方向，沿边缘做 5 抽头加权平均，
+    void ApplyAntiAliasing();
+
     std::vector<glm::u8vec4> colorBuffer; // 存储像素颜色的帧缓冲
     std::vector<float> depthBuffer; // 存储 NDC 深度值的深度缓冲
-    std::unordered_map<std::size_t, Fragment> fragmentBuffer; // 存储片段信息的缓冲
+    // 片元按光栅化顺序紧凑存放，像素 -> 槽位用一张索引表（RasterizerUtils::NO_FRAGMENT表示无片元）。
+    std::vector<std::pair<std::size_t, Fragment>> fragments;
+    std::vector<std::uint32_t> fragmentSlot;
+
+    // 本帧已写片元的像素包围盒（用于把裂缝修补/抗锯齿限制在模型覆盖区域，
+    // 避免对整屏 92 万像素做全量后处理）。空包围盒时 max < min。
+    int dirtyMinX = 0;
+    int dirtyMaxX = -1;
+    int dirtyMinY = 0;
+    int dirtyMaxY = -1;
+    // 后处理复用的缓冲（在 Resize 里分配，避免每帧堆分配）。
+    std::vector<float> aaSamples;          // 亮度
+    std::vector<glm::u8vec4> aaResult;     // 抗锯齿输出副本
+
+    void ResetDirtyBounds();
 
     int width;  // 帧缓冲宽度
     int height; // 帧缓冲高度

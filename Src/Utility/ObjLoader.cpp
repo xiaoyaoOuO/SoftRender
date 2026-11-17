@@ -7,11 +7,16 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <iterator>
 #include <limits>
+#include <memory>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
+
+#include "Texture/Texture.h"
 
 namespace
 {
@@ -229,11 +234,12 @@ bool ResolveIndex(std::int32_t index, std::size_t count, std::size_t& resolved)
     return false;
 }
 
-// 读取 .mtl 材质库：newmtl / Ka / Kd / Ks / Ns / map_Kd。
-// 同名材质重复定义时以最后一次为准（Blender 导出的 mary.mtl 里就有两个同名 "材质"）。
+// 读取 .mtl 材质库：newmtl / Ka / Kd / Ks / Ns / map_Kd，构造成 Material。
+// 同名材质重复定义时以最后一次为准（Blender 导出的 mary.mtl 里就有两个同名 "材质"），
+// 语义与修复前一致：后定义整体覆盖前一个定义。
 void LoadMaterialLibrary(const fs::path& mtlPath,
                          std::unordered_map<std::string, std::size_t>& materialIndex,
-                         std::vector<ObjMaterial>& materials)
+                         std::vector<std::shared_ptr<Material>>& materials)
 {
     std::ifstream file(mtlPath, std::ios::binary);
     if (!file)
@@ -261,15 +267,15 @@ void LoadMaterialLibrary(const fs::path& mtlPath,
             const auto existing = materialIndex.find(name);
             if (existing != materialIndex.end())
             {
-                materials[existing->second] = ObjMaterial{};
-                materials[existing->second].name = name;
+                // 同名材质重复定义：整块重置，保持“后定义覆盖”的旧语义。
+                materials[existing->second] = std::make_shared<Material>();
+                materials[existing->second]->SetName(name);
                 currentMaterial = static_cast<std::int64_t>(existing->second);
             }
             else
             {
-                ObjMaterial material;
-                material.name = name;
-                materials.push_back(std::move(material));
+                materials.emplace_back();
+                materials.back()->SetName(name);
                 materialIndex.emplace(name, materials.size() - 1);
                 currentMaterial = static_cast<std::int64_t>(materials.size() - 1);
             }
@@ -280,14 +286,14 @@ void LoadMaterialLibrary(const fs::path& mtlPath,
         {
             return;
         }
-        ObjMaterial& material = materials[static_cast<std::size_t>(currentMaterial)];
+        Material* material = materials[static_cast<std::size_t>(currentMaterial)].get();
 
         if (HasKeyword(line, "Kd"))
         {
             glm::vec3 value(1.0f, 1.0f, 1.0f);
             if (ParseVec3(line.substr(2), value))
             {
-                material.diffuse = value;
+                material->SetDiffuse(value);
             }
         }
         else if (HasKeyword(line, "Ka"))
@@ -295,7 +301,7 @@ void LoadMaterialLibrary(const fs::path& mtlPath,
             glm::vec3 value(1.0f, 1.0f, 1.0f);
             if (ParseVec3(line.substr(2), value))
             {
-                material.ambient = value;
+                material->SetAmbient(value);
             }
         }
         else if (HasKeyword(line, "Ks"))
@@ -303,7 +309,7 @@ void LoadMaterialLibrary(const fs::path& mtlPath,
             glm::vec3 value(0.0f, 0.0f, 0.0f);
             if (ParseVec3(line.substr(2), value))
             {
-                material.specular = value;
+                material->SetSpecular(value);
             }
         }
         else if (HasKeyword(line, "Ns"))
@@ -311,12 +317,14 @@ void LoadMaterialLibrary(const fs::path& mtlPath,
             float value = 1.0f;
             if (ParseFloat(line.substr(2), value))
             {
-                material.shininess = value;
+                material->SetShininess(value);
             }
         }
         else if (HasKeyword(line, "map_Kd"))
         {
-            material.diffuseTexture = std::string(Trim(line.substr(6)));
+            // 这里只记录声明的路径（通常相对 .mtl/.obj 所在目录）；
+            // 解析完成后由 ObjLoader::Load 统一解析、解码并按需去重。
+            material->SetDiffuseTexturePath(std::string(Trim(line.substr(6))));
         }
     });
 }
@@ -376,17 +384,23 @@ fs::path ResolveExistingFile(const std::string& path)
     return {};
 }
 
-} // 命名空间
-
-Color ObjMaterial::ToVertexColor() const
+// 解析材质声明的贴图路径：优先按 OBJ 约定“相对 .obj 所在目录”查找，
+// 找不到再退回既有的资产搜索逻辑（当前工作目录 / 注册的搜索根 / 各级祖先目录）。
+fs::path ResolveTexturePath(const fs::path& objPath, const std::string& declaredPath)
 {
-    const auto toByte = [](float value) -> std::uint8_t
+    std::error_code errorCode;
+    if (!declaredPath.empty())
     {
-        const float clamped = std::clamp(value, 0.0f, 1.0f);
-        return static_cast<std::uint8_t>(clamped * 255.0f + 0.5f);
-    };
-    return Color(glm::u8vec3(toByte(diffuse.x), toByte(diffuse.y), toByte(diffuse.z)), 255);
+        const fs::path relativeToObject = objPath.parent_path() / fs::path(declaredPath);
+        if (fs::is_regular_file(relativeToObject, errorCode))
+        {
+            return relativeToObject.lexically_normal();
+        }
+    }
+    return ResolveExistingFile(declaredPath);
 }
+
+} // 命名空间
 
 bool ObjLoader::Load(const std::string& path, ObjMesh& outMesh, std::string* error)
 {
@@ -432,7 +446,7 @@ bool ObjLoader::Load(const std::string& path, ObjMesh& outMesh, std::string* err
         }
     });
 
-    std::vector<ObjMaterial> materials;
+    std::vector<std::shared_ptr<Material>> materials;
     std::unordered_map<std::string, std::size_t> materialIndex;
     for (const std::string& library : materialLibraries)
     {
@@ -449,29 +463,30 @@ bool ObjLoader::Load(const std::string& path, ObjMesh& outMesh, std::string* err
     normals.reserve(8192);
 
     ObjMesh mesh;
-    // 当前材质颜色：没有 usemtl 或引用了不存在的材质时用白色兜底。
+    // 当前面引用的材质下标：没有 usemtl（或名称为空）时用 kNoMaterial 哨兵，
+    // 顶点色白色兜底，外观与修复前一致。
+    std::uint32_t currentMaterialIndex = kNoMaterial;
+    // 当前材质颜色：没有贴图的材质仍然靠它当 albedo（旧管线行为不变）。
     Color currentColor = Color(255, 255, 255, 255);
     std::size_t skippedFaces = 0;
 
-    // 把一个 obj 的 usemtl 名称解析成顶点颜色；缺失的材质会补一个默认白色材质，
+    // 把一个 obj 的 usemtl 名称解析成材质下标；缺失的材质会补一个默认白色材质，
     // 这样外观是确定的（而不是随机/未初始化），同时也记录进 mesh.materials。
-    const auto resolveMaterialColor = [&](const std::string& name) -> Color
+    const auto resolveMaterialIndex = [&](const std::string& name) -> std::uint32_t
     {
         if (name.empty())
         {
-            return Color(255, 255, 255, 255);
+            return kNoMaterial;
         }
         auto existing = materialIndex.find(name);
         if (existing == materialIndex.end())
         {
-            ObjMaterial material;
-            material.name = name;
-            materials.push_back(std::move(material));
-            const std::size_t index = materials.size() - 1;
-            materialIndex.emplace(name, index);
+            materials.emplace_back();
+            materials.back()->SetName(name);
+            materialIndex.emplace(name, materials.size() - 1);
             existing = materialIndex.find(name);
         }
-        return materials[existing->second].ToVertexColor();
+        return static_cast<std::uint32_t>(existing->second);
     };
 
     ForEachLine(text, [&](std::string_view rawLine)
@@ -498,6 +513,9 @@ bool ObjLoader::Load(const std::string& path, ObjMesh& outMesh, std::string* err
             glm::vec2 value(0.0f);
             if (ParseNextFloat(values, cursor, value.x) && ParseNextFloat(values, cursor, value.y))
             {
+                // UV 方向只在这里翻转一次（OBJ/OpenGL 的 v 以图像底部为原点，
+                // 这里统一成下游“v = 0 指向图像顶部行”的约定，采样器不再翻转）。
+                value.y = 1.0f - value.y;
                 texcoords.push_back(value);
             }
             return;
@@ -598,15 +616,20 @@ bool ObjLoader::Load(const std::string& path, ObjMesh& outMesh, std::string* err
             };
 
             // 扇形三角化：三角形面只产生一个三角形，四边形面产生两个。
+            // 每 push 一个三角形都要同步 push 一个材质下标，保证两者一一对应。
             for (std::size_t corner = 1; corner + 1 < cornerCount; ++corner)
             {
                 mesh.triangles.push_back({ makeVertex(0), makeVertex(corner), makeVertex(corner + 1) });
+                mesh.triangleMaterialIndices.push_back(currentMaterialIndex);
             }
             return;
         }
         if (HasKeyword(line, "usemtl"))
         {
-            currentColor = resolveMaterialColor(std::string(Trim(line.substr(6))));
+            currentMaterialIndex = resolveMaterialIndex(std::string(Trim(line.substr(6))));
+            currentColor = (currentMaterialIndex == kNoMaterial)
+                               ? Color(255, 255, 255, 255)
+                               : materials[currentMaterialIndex]->ToVertexColor();
             return;
         }
         if (HasKeyword(line, "o") && mesh.name.empty())
@@ -627,12 +650,81 @@ bool ObjLoader::Load(const std::string& path, ObjMesh& outMesh, std::string* err
         return fail("模型里没有解析到任何三角形: " + objPath.string());
     }
 
+    // 一致性断言：扇形三角化每 push 一个三角形都必须同步 push 一个材质下标，
+    // 否则“第 i 个三角形 -> 材质 -> 贴图”会整体错位（例如 202 贴片会被贴上身体贴图）。
+    if (mesh.triangleMaterialIndices.size() != mesh.triangles.size())
+    {
+        return fail("内部错误：三角形数量(" + std::to_string(mesh.triangles.size()) +
+                    ")与材质索引数量(" + std::to_string(mesh.triangleMaterialIndices.size()) + ")不一致");
+    }
+
     if (mesh.name.empty())
     {
         mesh.name = objPath.stem().string();
     }
 
     mesh.materials = std::move(materials);
+
+    // 贴图按材质绑定：只加载“被三角形真正引用到”且声明了 map_Kd 的材质，
+    // 未引用材质的贴图不占内存；同一路径只解码一次，多个材质共享同一张 Texture2D。
+    std::unordered_set<std::uint32_t> usedMaterialIndices;
+    usedMaterialIndices.reserve(mesh.materials.size());
+    for (const std::uint32_t usedIndex : mesh.triangleMaterialIndices)
+    {
+        if (usedIndex != kNoMaterial)
+        {
+            usedMaterialIndices.insert(usedIndex);
+        }
+    }
+
+    std::unordered_map<std::string, std::shared_ptr<Texture2D>> textureCache;
+    std::size_t texturedMaterialCount = 0;
+    for (const std::uint32_t usedIndex : usedMaterialIndices)
+    {
+        if (usedIndex >= mesh.materials.size())
+        {
+            continue; // 防御：下标来自上面的三角形数据，正常不会越界。
+        }
+        Material* material = mesh.materials[usedIndex].get();
+        const std::string& declaredPath = material->GetDiffuseTexturePath();
+        if (declaredPath.empty())
+        {
+            continue; // 没有 map_Kd：继续走 Kd 顶点色路径（例如 202 贴片的材质）。
+        }
+
+        const fs::path texturePath = ResolveTexturePath(objPath, declaredPath);
+        if (texturePath.empty())
+        {
+            // 贴图缺失不是致命错误：只告警，模型仍以顶点色渲染。
+            std::cerr << "ObjLoader: warning: cannot resolve texture '" << declaredPath
+                      << "' for material[" << usedIndex << "]\n";
+            continue;
+        }
+
+        const std::string texturePathString = texturePath.string();
+        std::shared_ptr<Texture2D>& cached = textureCache[texturePathString];
+        if (!cached)
+        {
+            cached = std::make_shared<Texture2D>();
+            std::string textureError;
+            if (!cached->LoadFromFile(texturePathString, &textureError))
+            {
+                std::cerr << "ObjLoader: warning: failed to load texture '" << texturePathString
+                          << "' for material[" << usedIndex << "]: " << textureError << "\n";
+                cached.reset();
+                continue;
+            }
+        }
+        material->SetDiffuseTexture(cached);
+        ++texturedMaterialCount;
+    }
+
+    if (texturedMaterialCount > 0)
+    {
+        // 只打印计数与下标类信息，避免 Windows 控制台输出 UTF-8 材质名乱码。
+        std::cout << "ObjLoader: bound diffuse texture for " << texturedMaterialCount
+                  << " referenced material(s)\n";
+    }
 
     // 包围盒用顶点列表整体计算（模型空间）。
     mesh.boundsMin = glm::vec3(std::numeric_limits<float>::max());

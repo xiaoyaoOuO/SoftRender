@@ -250,7 +250,7 @@ void Rasterizer::HandleLight(std::vector<Light> &lights, const glm::vec3 &camera
 
         // 材质基色 albedo = 顶点色（Kd tint）× 贴图采样：
         // 有材质时交给 Material::ComputeAlbedo 合成（无贴图 / 贴图无效时退化为顶点色），
-        // 无材质（测试三角形、--no-texture）时直接用顶点色，与旧管线完全一致。
+        // 无材质（例如测试三角形）时直接用顶点色，与旧管线完全一致。
         const glm::vec3 vertexColor = fragment.getColor().getLinearColor();
         const Material* material = fragment.getMaterial();
         const glm::vec3 albedo = (material != nullptr)

@@ -61,7 +61,7 @@ public:
     // color 为需要插值的逐顶点颜色。
     void Rasterize(const std::vector<std::array<VertexOut, 3>>& triangles);
 
-    // debugUv 为 true 时直接把 UV 当成颜色输出并跳过光照（--debug-uv 调试用）。
+    // 对光栅化阶段收集的片元做 Blinn-Phong 光照，并写回颜色缓冲。
     void HandleLight(std::vector<Light>& lights,const glm::vec3& cameraPosition, const WorldLightConfig& lightConfig);
 
     int GetWidth() const;

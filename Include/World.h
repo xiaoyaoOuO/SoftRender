@@ -32,16 +32,16 @@ public:
     bool SnapshotFailed() const;
 
 private:
-    // 创建场景：从 assets/mary/mary.obj 加载模型并摆到相机前方，
-    // 再布置两盏点光源（加载失败时回退到测试用的彩色三角形）。
+    // 创建场景：从 assets 加载角色模型与跑车模型并摆到相机前方，
+    // 再布置两盏点光源（角色模型加载失败时回退到测试用的彩色三角形）。
     void BuildScene();
 
     // 帧率统计：Run 的帧循环把真实帧时长交给它，每累计满一个窗口
     // （WorldConfig::FPS_STATISTICS_WINDOW_SECONDS）就更新一次显示值。
     void UpdateFrameStatistics(float frameSeconds);
 
-    // 把当前帧率/帧时间格式化成 HUD 文本（如 "FPS 59.9  16.7 ms"）。
-    std::string FormatHudText() const;
+    // 把当前帧率/帧时间拼进窗口标题（如 "SoftRender | FPS 59.9  16.7 ms"）。
+    std::string FormatWindowTitle() const;
 
     std::vector<std::shared_ptr<Object>> objects;
 
@@ -55,6 +55,8 @@ private:
 
     WorldLightConfig lightConfig;
 
+    std::string baseWindowTitle = "SoftRender"; // 窗口标题里的程序名部分（来自 ScreenConfig）。
+
     float elapsedTime = 0.0f; // 自第一帧起累计的秒数，用于驱动动画。
 
     float startTime = 0.0f;          // --time 指定的起始时刻（秒）。
@@ -65,5 +67,4 @@ private:
     int statisticsWindowFrames = 0;        // 当前统计窗口内的帧数。
     float displayFps = 0.0f;               // 最近一个完整窗口的平均帧率。
     float displayFrameMilliseconds = 0.0f; // 最近一个完整窗口的平均帧时间（毫秒）。
-    bool statisticsValid = false;          // 是否已完成至少一个统计窗口（否则不显示 HUD）。
 };

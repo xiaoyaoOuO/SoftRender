@@ -8,7 +8,6 @@
 #error "SDL headers not found; configure the SDL include path"
 #endif
 
-#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -30,66 +29,6 @@ namespace
 bool g_sdlVideoInitialized = false;
 
 constexpr std::uint32_t kOpaqueBlack = 0xFF000000u;
-
-// ---------------------------------------------------------------------------
-// HUD 用的 5x7 位图字体（不依赖 SDL_ttf）。
-// 每个字形 7 行，每行低 5 位表示 5 个像素（bit 4 是最左列，bit 0 是最右列）。
-// 只收录帧率文本需要的字符；遇到表里没有的字符就留一个空格（等宽推进）。
-// ---------------------------------------------------------------------------
-struct HudGlyph
-{
-    char character;
-    std::uint8_t rows[7];
-};
-
-constexpr int kHudGlyphWidth = 5;
-constexpr int kHudGlyphHeight = 7;
-// 字形之间的间距（像素）：5 像素宽 + 1 像素空隙。
-constexpr int kHudGlyphAdvance = kHudGlyphWidth + 1;
-// 文字四周的描边宽度（像素）：白字 + 1px 黑描边，保证亮/暗背景都能看清。
-constexpr int kHudOutlineWidth = 1;
-// 绘制时的放大倍数：5x7 字太小，放大 2x 后是 10x14 逻辑像素。
-constexpr int kHudPixelScale = 2;
-// HUD 距离窗口左上角的逻辑像素边距。
-constexpr int kHudMargin = 8;
-
-constexpr std::uint32_t kHudTextColor = 0xFFFFFFFFu;   // 白色文字。
-constexpr std::uint32_t kHudOutlineColor = 0xFF000000u; // 黑色描边。
-constexpr std::uint32_t kHudTransparent = 0x00000000u;  // 透明像素。
-
-constexpr HudGlyph kHudFont[] = {
-    {' ', {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}},
-    {'-', {0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00}},
-    {'.', {0x00, 0x00, 0x00, 0x00, 0x06, 0x06, 0x00}},
-    {':', {0x00, 0x06, 0x06, 0x00, 0x06, 0x06, 0x00}},
-    {'0', {0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E}},
-    {'1', {0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E}},
-    {'2', {0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F}},
-    {'3', {0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E}},
-    {'4', {0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02}},
-    {'5', {0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E}},
-    {'6', {0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E}},
-    {'7', {0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08}},
-    {'8', {0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E}},
-    {'9', {0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C}},
-    {'F', {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10}},
-    {'P', {0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10}},
-    {'S', {0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E}},
-    {'m', {0x00, 0x00, 0x1A, 0x15, 0x15, 0x15, 0x15}},
-    {'s', {0x00, 0x00, 0x0F, 0x10, 0x0E, 0x01, 0x1E}},
-};
-
-const HudGlyph* FindHudGlyph(char character)
-{
-    for (const HudGlyph& glyph : kHudFont)
-    {
-        if (glyph.character == character)
-        {
-            return &glyph;
-        }
-    }
-    return nullptr; // 不支持的字符：留空但保留等宽推进。
-}
 
 void LogSdlError(const char* context)
 {
@@ -140,12 +79,8 @@ bool Screen::Initialize(const ScreenConfig& config)
     height = config.height;
     shouldClose = false;
     initialized = false;
+    windowTitle.clear();
     pixels.assign(static_cast<std::size_t>(width) * static_cast<std::size_t>(height), kOpaqueBlack);
-
-    // HUD 状态也随初始化重置；hudTexture 在第一次真正绘制时才创建。
-    hudText.clear();
-    hudUploadedText.clear();
-    hudBuffer.clear();
 
     SetVideoDriverEnvironment(config.headless);
 
@@ -174,6 +109,7 @@ bool Screen::Initialize(const ScreenConfig& config)
         Shutdown();
         return false;
     }
+    windowTitle = config.title;
 
     // 有窗口时首选路径：让 SDL 挑选最合适的渲染器（优先硬件，软件作为回退）。
     // 无窗口（--headless / dummy 驱动）时直接请求软件渲染器：硬件驱动在这里
@@ -227,17 +163,6 @@ bool Screen::Initialize(const ScreenConfig& config)
 
 void Screen::Shutdown()
 {
-    if (hudTexture != nullptr)
-    {
-        SDL_DestroyTexture(hudTexture);
-        hudTexture = nullptr;
-    }
-    hudTextureWidth = 0;
-    hudTextureHeight = 0;
-    hudText.clear();
-    hudUploadedText.clear();
-    hudBuffer.clear();
-
     if (texture != nullptr)
     {
         SDL_DestroyTexture(texture);
@@ -267,6 +192,7 @@ void Screen::Shutdown()
     height = 0;
     initialized = false;
     shouldClose = false;
+    windowTitle.clear();
     snapshotWritten = false;
     snapshotFailed = false;
 }
@@ -372,14 +298,6 @@ void Screen::Present(const std::vector<glm::u8vec4>& colorBuffer)
         return;
     }
 
-    // HUD 只叠加在 SDL 渲染层（RenderCopy 之后、RenderPresent 之前），
-    // 绝不写进 pixels，避免污染 --snapshot 的 PPM 输出。
-    if (!hudText.empty() && hudText != hudUploadedText)
-    {
-        BuildHudTexture();
-    }
-    DrawHud();
-
     SDL_RenderPresent(renderer);
 
     // --snapshot：把第一帧写盘，然后请求关闭（见 SaveConfiguredSnapshot）。
@@ -441,149 +359,16 @@ bool Screen::SaveSnapshot(const std::string& path) const
     return true;
 }
 
-void Screen::SetHudText(const std::string& text)
+void Screen::SetWindowTitle(const std::string& title)
 {
-    hudText = text;
-}
-
-void Screen::BuildHudTexture()
-{
-    if (renderer == nullptr || hudText.empty())
+    // 标题栏由操作系统绘制（SDL_SetWindowTitle），不进入 CPU 颜色缓冲，
+    // 因此 --snapshot 的 PPM 里不会有任何统计信息。
+    if (window == nullptr || title == windowTitle)
     {
         return;
     }
-
-    const int glyphCount = static_cast<int>(hudText.size());
-    // 文本内容区宽度：最后一个字形后面不留字间距。
-    const int contentWidth = glyphCount * kHudGlyphAdvance - 1;
-    const int hudWidth = contentWidth + 2 * kHudOutlineWidth;
-    const int hudHeight = kHudGlyphHeight + 2 * kHudOutlineWidth;
-
-    hudBuffer.assign(static_cast<std::size_t>(hudWidth) * static_cast<std::size_t>(hudHeight), kHudTransparent);
-
-    // 第一步：逐字形把位图写进缓冲，值是不透明的白色。
-    for (int glyphIndex = 0; glyphIndex < glyphCount; ++glyphIndex)
-    {
-        const HudGlyph* glyph = FindHudGlyph(hudText[static_cast<std::size_t>(glyphIndex)]);
-        if (glyph == nullptr)
-        {
-            continue; // 不支持的字符：留空，但等宽推进。
-        }
-
-        const int glyphOriginX = kHudOutlineWidth + glyphIndex * kHudGlyphAdvance;
-        for (int row = 0; row < kHudGlyphHeight; ++row)
-        {
-            const std::uint8_t rowBits = glyph->rows[row];
-            for (int column = 0; column < kHudGlyphWidth; ++column)
-            {
-                // bit4 是最左列，所以第 column 列对应 (4 - column)。
-                if ((rowBits & (1u << (kHudGlyphWidth - 1 - column))) == 0)
-                {
-                    continue;
-                }
-                const std::size_t offset =
-                    static_cast<std::size_t>(row + kHudOutlineWidth) * static_cast<std::size_t>(hudWidth) +
-                    static_cast<std::size_t>(glyphOriginX + column);
-                hudBuffer[offset] = kHudTextColor;
-            }
-        }
-    }
-
-    // 第二步：描黑边——紧邻白字的透明像素涂成不透明黑色，保证亮背景上也清晰。
-    // 只把透明像素改成黑色（不会覆盖白字），因此单趟扫描即可。
-    for (int row = 0; row < hudHeight; ++row)
-    {
-        for (int column = 0; column < hudWidth; ++column)
-        {
-            const std::size_t offset = static_cast<std::size_t>(row) * static_cast<std::size_t>(hudWidth) +
-                                       static_cast<std::size_t>(column);
-            if (hudBuffer[offset] != kHudTransparent)
-            {
-                continue;
-            }
-
-            bool nearText = false;
-            for (int neighborRow = std::max(0, row - 1);
-                 neighborRow <= std::min(hudHeight - 1, row + 1) && !nearText; ++neighborRow)
-            {
-                for (int neighborColumn = std::max(0, column - 1); neighborColumn <= std::min(hudWidth - 1, column + 1);
-                     ++neighborColumn)
-                {
-                    const std::size_t neighborOffset =
-                        static_cast<std::size_t>(neighborRow) * static_cast<std::size_t>(hudWidth) +
-                        static_cast<std::size_t>(neighborColumn);
-                    if (hudBuffer[neighborOffset] == kHudTextColor)
-                    {
-                        nearText = true;
-                        break;
-                    }
-                }
-            }
-            if (nearText)
-            {
-                hudBuffer[offset] = kHudOutlineColor;
-            }
-        }
-    }
-
-    // 纹理按文本尺寸复用：只有宽度（文本长度变化）或高度变化时才重建，
-    // 其余情况只重传像素，避免每帧创建/销毁纹理。
-    if (hudTexture == nullptr || hudTextureWidth != hudWidth || hudTextureHeight != hudHeight)
-    {
-        if (hudTexture != nullptr)
-        {
-            SDL_DestroyTexture(hudTexture);
-            hudTexture = nullptr;
-        }
-        hudTexture =
-            SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, hudWidth, hudHeight);
-        if (hudTexture == nullptr)
-        {
-            LogSdlError("SDL_CreateTexture (HUD)");
-            hudTextureWidth = 0;
-            hudTextureHeight = 0;
-            return;
-        }
-        hudTextureWidth = hudWidth;
-        hudTextureHeight = hudHeight;
-        // alpha = 0 的像素必须透明；放大 2x 时用最近邻保持像素字体边缘清晰。
-        if (SDL_SetTextureBlendMode(hudTexture, SDL_BLENDMODE_BLEND) != 0)
-        {
-            LogSdlError("SDL_SetTextureBlendMode (HUD)");
-        }
-        if (SDL_SetTextureScaleMode(hudTexture, SDL_ScaleModeNearest) != 0)
-        {
-            LogSdlError("SDL_SetTextureScaleMode (HUD)");
-        }
-    }
-
-    if (SDL_UpdateTexture(hudTexture, nullptr, hudBuffer.data(),
-                          hudWidth * static_cast<int>(sizeof(std::uint32_t))) != 0)
-    {
-        LogSdlError("SDL_UpdateTexture (HUD)");
-        return;
-    }
-    hudUploadedText = hudText;
-}
-
-void Screen::DrawHud()
-{
-    if (renderer == nullptr || hudTexture == nullptr || hudText.empty() || hudTextureWidth <= 0 || hudTextureHeight <= 0)
-    {
-        return;
-    }
-
-    // SDL_RenderSetLogicalSize 生效时此处坐标就是逻辑坐标：窗口缩放不影响
-    // HUD 的相对位置与大小；纹理按 2x 放大绘制。
-    SDL_Rect destination{};
-    destination.x = kHudMargin;
-    destination.y = kHudMargin;
-    destination.w = hudTextureWidth * kHudPixelScale;
-    destination.h = hudTextureHeight * kHudPixelScale;
-    if (SDL_RenderCopy(renderer, hudTexture, nullptr, &destination) != 0)
-    {
-        LogSdlError("SDL_RenderCopy (HUD)");
-    }
+    SDL_SetWindowTitle(window, title.c_str());
+    windowTitle = title;
 }
 
 int Screen::GetWidth() const

@@ -50,8 +50,8 @@ cmake --build build
 ## 运行
 
 ```powershell
-# 打开窗口实时显示（关闭窗口或按 ESC 退出）；左上角会显示实时帧率
-# （形如 "FPS 23.0  43.5 ms"）
+# 打开窗口实时显示（关闭窗口或按 ESC 退出）；窗口标题栏会显示实时帧率
+# （形如 "SoftRender | FPS 23.0  43.5 ms"，即程序名右侧）
 .\build\mingw64-release\bin\SoftRender.exe
 
 # 或者使用 CMake 的便捷目标
@@ -65,9 +65,7 @@ cmake --build --preset mingw64-release --target run
 | `--width <px>` / `--height <px>` | 内部分辨率（默认 1280x720），窗口可自由拉伸缩放 |
 | `--headless` | 使用 SDL 的 dummy 视频驱动，不弹窗（适合 CI / 无桌面环境） |
 | `--snapshot <file.ppm>` | 渲染第一帧并保存为二进制 PPM（P6），然后退出 |
-| `--time <seconds>` | 动画起始时刻（秒，≥0）：首帧旋转角 = 30°/s × time。用于确定性快照与 A/B 对比 |
-| `--no-texture` | 关闭贴图采样，只按顶点色渲染（A/B 回归用） |
-| `--debug-uv` | 把透视校正后的 UV 当颜色输出（R=u、G=v）并跳过光照，用于排查 UV 方向/插值 |
+| `--time <seconds>` | 动画起始时刻（秒，≥0）：首帧旋转角 = 30°/s × time。用于确定性快照 |
 | `--benchmark <frames>` | headless 连渲 N 帧并打印平均毫秒/帧，然后退出（不能与 `--snapshot` 同用） |
 | `-h`, `--help` | 帮助 |
 
@@ -123,9 +121,12 @@ python -c "from PIL import Image; Image.open('frame.ppm').save('frame.png')"
   （平移 -> 旋转 XYZ -> 缩放，与 `Triangle` 一致）并返回世界空间顶点；`Vertex::operator*`
   用逆转置（法线矩阵）同步变换法线，因此光照在非均匀缩放下也正确。`Object` 提供
   `GetTriangleMaterial(i)`（默认 `nullptr`），`Model` 用面级材质下标查表实现。
-- **场景**：`World::BuildScene` 加载 `assets/mary/mary.obj`，摆到相机前方并绕 Y 轴缓慢
-  旋转；配一盏主光（右上前方）和一盏冷色补光。加载失败时回退到彩色测试三角形并在
-  控制台报错；成功时打印每个材质的 `map_Kd`/贴图尺寸摘要，便于确认贴图是否加载成功。
+- **场景**：`World::BuildScene` 加载两个模型——角色 `assets/mary/mary.obj` 摆在相机前方
+  偏左并绕 Y 轴缓慢旋转；跑车
+  `assets/82-koenigsegg-agera/uploads_files_2792345_Koenigsegg.obj` 摆在右侧、静止摆放
+  （缩放 0.22、初始绕 Y 轴 20° 的三分之四视角）。配一盏主光（右上前方）和一盏冷色补光。
+  角色模型加载失败时回退到彩色测试三角形并在控制台报错；成功时打印每个模型的三角形数、
+  包围盒以及每个材质的 `map_Kd`/贴图尺寸摘要，便于确认资源是否加载成功。
 - **光栅化管线**：模型矩阵 → 视图投影矩阵 → 透视除法 → 视口变换 → 包围盒遍历 +
   边函数重心坐标 → 深度测试 → 颜色/法线/UV 插值（法线、UV 都用 `inv_w` 透视校正）→
   片段（世界位置/法线/UV/材质/顶点色）→ Blinn-Phong 光照（`albedo = 顶点色 × 贴图`）→
@@ -133,7 +134,7 @@ python -c "from PIL import Image; Image.open('frame.ppm').save('frame.png')"
 - **光照**：`Rasterizer::HandleLight` 用乘性 Blinn-Phong：环境光 + 各点光源的
   漫反射/镜面反射累加后钳制到 [0, 1]，避免白色材质被加法叠加饱和成纯白剪影。
   有贴图的材质参与环境光/漫反射的基色是 `albedo`，镜面反射仍用光源颜色。
-- **抗锯齿与后处理**（只作用于正常着色，`--debug-uv` 保持原始数据以便排查）：
+- **抗锯齿与后处理**：
   - 片元按光栅化顺序紧凑存放（像素 → 槽位索引表），比哈希表少了每帧约 9 万次
     哈希与随机访问，光照阶段也按光栅序遍历，缓存更友好。
   - `FillIsolatedBackgroundHoles()`：模型由多个分离壳体拼成，接缝处可能留下 1px
@@ -142,11 +143,11 @@ python -c "from PIL import Image; Image.open('frame.ppm').save('frame.png')"
   - `ApplyAntiAliasing()`：简化版 FXAA，按亮度二阶差分判断边缘方向，沿边缘做
     1-2-3-2-1 加权平均并按对比强度混合（只扫描模型包围盒附近），显著减轻轮廓
     锯齿与旋转时的边缘“爬行”。
-- **帧率显示**：窗口模式左上角显示实时 `FPS xx.x  yy.y ms`（0.5s 滑动窗口统计）；
-  纯 SDL 层绘制（自写 5x7 位图字体，不依赖 SDL_ttf），不写进 CPU 颜色缓冲，
-  所以 `--snapshot` 的 PPM 不受影响。
-- **调试开关**：`--time`（确定性首帧时刻）、`--no-texture`（素模 A/B）、
-  `--debug-uv`（R=u、G=v 直出）、`--benchmark <N>`（headless 连渲取平均 ms/帧）。
+- **帧率显示**：窗口标题栏在程序名右侧显示实时帧率，形如
+  `SoftRender | FPS 23.0  43.5 ms`（0.5s 滑动窗口统计）；每完成一个统计窗口才用
+  `SDL_SetWindowTitle` 更新一次，标题文本不变时不重复调用 SDL。统计数据只进标题栏，
+  不写进 CPU 颜色缓冲，所以 `--snapshot` 的 PPM 不受影响，画面里也不再有任何 HUD 叠加。
+- **调试开关**：`--time`（确定性首帧时刻）、`--benchmark <N>`（headless 连渲取平均 ms/帧）。
 
 ## 已知限制 / 下一步
 
@@ -159,14 +160,20 @@ python -c "from PIL import Image; Image.open('frame.ppm').save('frame.png')"
   输出编码是独立课题。
 - **贴图格式**：统一解码为 RGB8（丢弃 alpha），暂不支持透明/镂空、`map_Ks` / `map_Bump` /
   法线贴图、`repeat` 寻址（本资产 UV 全在 [0,1]，clamp 足够）。
+- **跑车资产不完整**：`assets/82-koenigsegg-agera/` 上传时只有 `.obj` / `.fbx` / `.blend`，
+  没有 `Koenigsegg.mtl` 和原贴图，所以跑车的 7 个材质全部退化为默认白材质（加载时会打印
+  `material library 'Koenigsegg.mtl' not found` warning），呈现白色/灰色粘土质感。
+  把原资产包里的 `Koenigsegg.mtl`（以及它 `map_Kd` 引用的贴图）放回同目录即可自动生效。
 - 裁剪：目前只完整保留三个顶点都位于 NDC 立方体内的三角形，跨视锥的三角形会被丢弃，
-  后续可以补上视锥体裁剪（6 个裁剪平面 / Sutherland-Hodgman）。
+  后续可以补上视锥体裁剪（6 个裁剪平面 / Sutherland-Hodgman）。跑车的位置与缩放就是按
+  “静止姿态下整个模型都落在 NDC 内”挑的，否则会出现整块三角形消失的缺口。
 - 尚未实现：背面剔除、摄像机交互控制、多材质批次合并、多线程。
 - mary 模型的 mtl 里两个材质同名（Blender 导出问题），同名材质按「后定义覆盖」处理；
   obj 里被引用但 mtl 中不存在的材质会合成默认白色材质。`Color::ToVertexColor` 的
   归一化缺陷已修（Kd 以 [0,1] 存入顶点色），因此围裙「202」现在显示为蓝色。
   模型里还有约 1500 个三角形 UV 面积小于 1 个纹素（Blender 导出瑕疵），它们会采样到
   贴图上相近的像素，属于资产问题，渲染器只能尽量让结果稳定（mip 后基本不可见）。
-- 性能：1280×720 headless 下单帧约 43–45 ms（≈23 FPS），其中光栅化+光照约 35 ms，
-  裂缝修补+抗锯齿约 3 ms；`--benchmark` 可复测。
+- 性能：两个模型合计约 5.3 万个三角形（mary 10174 + 跑车 42891），1280×720 headless 下
+  单帧约 105 ms（≈9.5 FPS，跑车本身约占一半）；640×360 约 48 ms。开销同时随三角形数和
+  覆盖像素数增长，`--benchmark` 可复测。
 - `SDL2.dll` 会随构建自动复制；若手动移动 exe，请把它一起带走。

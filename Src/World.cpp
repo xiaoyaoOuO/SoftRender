@@ -29,9 +29,18 @@ namespace WorldConfig
     // 要加载的模型（相对 assets 目录的路径，ObjLoader 会在多个搜索根下查找）。
     const char* const MODEL_PATH = "assets/mary/mary.obj";
 
-    // 模型位置
-    const glm::vec4 MODEL_POSITION(0.0f, -1.704f, -5.2f, 1.0f);
+    // 模型位置：角色略偏左，给右侧的跑车让出取景空间。
+    const glm::vec4 MODEL_POSITION(-1.9f, -1.704f, -5.2f, 1.0f);
     const glm::vec3 MODEL_SCALE(1.0f, 1.0f, 1.0f);
+
+    // 跑车模型：资产包里只有 .obj/.fbx/.blend，没有 .mtl，所以它的材质会退化成
+    // 默认白材质（ObjLoader 会打印一行 warning）。模型自身尺寸约 38 x 10 x 20
+    // （长 Z x 高 Y x 宽 X），缩放 0.22 后长度约 8.4、高度约 2.2，与 mary（高 3.4）
+    // 保持真实比例；初始朝向绕 Y 轴 20°，呈三分之四视角。
+    const char* const CAR_MODEL_PATH = "assets/82-koenigsegg-agera/uploads_files_2792345_Koenigsegg.obj";
+    const glm::vec4 CAR_POSITION(0.85f, -1.688f, -10.8f, 1.0f);
+    const glm::vec3 CAR_SCALE(0.22f, 0.22f, 0.22f);
+    const glm::vec3 CAR_BASE_ROTATION(0.0f, 20.0f, 0.0f);
 
     // 主光：右上前方的白色点光源，负责体积感。
     const glm::vec4 KEY_LIGHT_POSITION(3.0f, 4.0f, -2.0f, 1.0f);
@@ -72,6 +81,41 @@ namespace WorldConfig
     {
         return IsPrintableAscii(name) ? ("'" + name + "'") : "(non-ASCII name)";
     }
+
+    // 材质 / 贴图摘要：贴图按材质绑定，这里是验收贴图是否加载成功的第一关。
+    // 材质名可能是 UTF-8 中文，控制台会乱码，所以只原样打印纯 ASCII 的名字。
+    void LogMaterialSummary(const ObjMesh& mesh, const char* label)
+    {
+        std::size_t texturedMaterialCount = 0;
+        for (std::size_t materialIndex = 0; materialIndex < mesh.materials.size(); ++materialIndex)
+        {
+            const Material* material = mesh.materials[materialIndex].get();
+            const std::string materialName = DescribeMaterialName(material->GetName());
+            const std::string& texturePath = material->GetDiffuseTexturePath();
+
+            if (material->HasDiffuseTexture())
+            {
+                ++texturedMaterialCount;
+                const Texture2D* texture = material->GetDiffuseTexture();
+                std::cout << "World: material[" << materialIndex << "] " << materialName
+                          << " texture '" << texturePath << "' ("
+                          << texture->GetWidth() << "x" << texture->GetHeight() << ")" << std::endl;
+            }
+            else if (!texturePath.empty())
+            {
+                std::cout << "World: material[" << materialIndex << "] " << materialName
+                          << " texture '" << texturePath
+                          << "' failed to load, use vertex color" << std::endl;
+            }
+            else
+            {
+                std::cout << "World: material[" << materialIndex << "] " << materialName
+                          << " (no map_Kd, use vertex color)" << std::endl;
+            }
+        }
+        std::cout << "World: " << label << " textures loaded: " << texturedMaterialCount << "/"
+                  << mesh.materials.size() << " materials" << std::endl;
+    }
 }
 
 World::World()
@@ -98,6 +142,9 @@ bool World::Initialize(const ScreenConfig& config)
     elapsedTime = startTimeSpecified ? startTime : 0.0f;
     firstTick = true;
 
+    // 窗口标题里的程序名来自 ScreenConfig；帧率会在统计窗口结束时追加到它右侧。
+    baseWindowTitle = config.title;
+
     BuildScene();
     return true;
 }
@@ -113,7 +160,7 @@ void World::Run()
         const float frameSeconds = std::chrono::duration<float>(currentTime - previousTime).count();
         previousTime = currentTime;
 
-        // HUD 统计用未钳制的真实帧时长（卡顿才不会被 0.1s 的钳制掩盖）。
+        // 帧率统计用未钳制的真实帧时长（卡顿才不会被 0.1s 的钳制掩盖）。
         UpdateFrameStatistics(frameSeconds);
 
         // 两端都做钳制：时钟回跳不能让物体倒退，长时间卡顿也不能让物体瞬移。
@@ -160,19 +207,21 @@ void World::UpdateFrameStatistics(float frameSeconds)
                                                   static_cast<double>(statisticsWindowFrames));
     statisticsWindowSeconds = 0.0;
     statisticsWindowFrames = 0;
-    statisticsValid = true;
+
+    // 帧率显示在窗口标题栏（程序名右侧），不再绘制在画面里。
+    screen.SetWindowTitle(FormatWindowTitle());
 }
 
-std::string World::FormatHudText() const
+std::string World::FormatWindowTitle() const
 {
-    char text[64];
-    const int length = std::snprintf(text, sizeof(text), "FPS %.1f  %.1f ms",
+    char statistics[64];
+    const int length = std::snprintf(statistics, sizeof(statistics), "FPS %.1f  %.1f ms",
                                      static_cast<double>(displayFps), static_cast<double>(displayFrameMilliseconds));
     if (length <= 0)
     {
-        return std::string();
+        return baseWindowTitle;
     }
-    return std::string(text);
+    return baseWindowTitle + " | " + statistics;
 }
 
 void World::Tick(float deltaTime)
@@ -190,12 +239,6 @@ void World::Tick(float deltaTime)
         elapsedTime += deltaTime;
     }
     firstTick = false;
-
-    // 动画：场景里的物体都绕自身 Y 轴缓慢旋转（演示用）。
-    for (auto& object : objects)
-    {
-        object->SetRotation(glm::vec3(0.0f, WorldConfig::ROTATION_SPEED_DEGREES * elapsedTime, 0.0f));
-    }
 
     // 视图投影变换：世界空间 -> 裁剪空间。
     const glm::mat4 viewProjectionMatrix = camera.getProjectionMatrix() * camera.getViewMatrix();
@@ -248,13 +291,8 @@ void World::Tick(float deltaTime)
 
     rasterizer.Clear(WorldConfig::BACKGROUND_COLOR);
     rasterizer.Rasterize(ndcTriangles);
-    // 处理光照；--debug-uv 打开时光照阶段直接把 UV 当颜色输出并跳过光照。
+    // 对各片元执行 Blinn-Phong 光照并写回颜色缓冲。
     rasterizer.HandleLight(lights, camera.GetPosition(), lightConfig);
-
-    if (statisticsValid)
-    {
-        screen.SetHudText(FormatHudText());
-    }
 
     screen.Present(rasterizer.GetColorBuffer());
 }
@@ -264,65 +302,43 @@ void World::BuildScene()
     objects.clear();
     lights.clear();
 
-    // 从 assets 加载 mary。ObjLoader 会自动在可执行文件目录/工作目录及其祖先里查找。
-    auto model = std::make_shared<Model>();
-    std::string loadError;
-    if (model->Load(WorldConfig::MODEL_PATH, &loadError))
+    // 加载一个模型并按「位置 / 初始朝向 / 缩放 / 自转角速度」摆进场景；失败时返回 nullptr。
+    // ObjLoader 会自动在可执行文件目录、工作目录及其祖先里查找 assets/...
+    const auto addModel = [this](const char* path, const char* label, const glm::vec4& position,
+                                 const glm::vec3& baseRotation, const glm::vec3& scale
+                                 ) -> std::shared_ptr<Model>
     {
-        model->SetPosition(WorldConfig::MODEL_POSITION);
-        model->SetRotation(glm::vec3(0.0f));
-        model->SetScale(WorldConfig::MODEL_SCALE);
+        auto model = std::make_shared<Model>();
+        std::string loadError;
+        if (!model->Load(path, &loadError))
+        {
+            std::cerr << "World: failed to load " << label << " '" << path << "': " << loadError << std::endl;
+            return nullptr;
+        }
+
+        model->SetPosition(position);
+        model->SetRotation(baseRotation);
+        model->SetScale(scale);
         objects.push_back(model);
 
         const ObjMesh& mesh = model->GetMesh();
-        std::cout << "World: loaded '" << mesh.name << "' from " << WorldConfig::MODEL_PATH
-                  << " (" << mesh.GetTriangleCount() << " triangles, "
-                  << mesh.materials.size() << " materials, bounds "
-                  << mesh.GetBoundsSize().x << " x " << mesh.GetBoundsSize().y << " x "
-                  << mesh.GetBoundsSize().z << ")" << std::endl;
+        std::cout << "World: loaded " << label << " '" << mesh.name << "' from " << path << " ("
+                  << mesh.GetTriangleCount() << " triangles, " << mesh.materials.size() << " materials, bounds "
+                  << mesh.GetBoundsSize().x << " x " << mesh.GetBoundsSize().y << " x " << mesh.GetBoundsSize().z
+                  << ")" << std::endl;
         if (mesh.skippedFaceCount > 0)
         {
-            std::cout << "World: warning: " << mesh.skippedFaceCount
-                      << " malformed faces were skipped" << std::endl;
+            std::cout << "World: warning: " << mesh.skippedFaceCount << " malformed faces were skipped"
+                      << std::endl;
         }
+        WorldConfig::LogMaterialSummary(mesh, label);
+        return model;
+    };
 
-        // 材质 / 贴图摘要：贴图按材质绑定，这里是验收贴图是否加载成功的第一关。
-        // 材质名可能是 UTF-8 中文，控制台会乱码，所以只原样打印纯 ASCII 的名字。
-        std::size_t texturedMaterialCount = 0;
-        for (std::size_t materialIndex = 0; materialIndex < mesh.materials.size(); ++materialIndex)
-        {
-            const Material* material = mesh.materials[materialIndex].get();
-            const std::string materialName = WorldConfig::DescribeMaterialName(material->GetName());
-            const std::string& texturePath = material->GetDiffuseTexturePath();
-
-            if (material->HasDiffuseTexture())
-            {
-                ++texturedMaterialCount;
-                const Texture2D* texture = material->GetDiffuseTexture();
-                std::cout << "World: material[" << materialIndex << "] " << materialName
-                          << " texture '" << texturePath << "' ("
-                          << texture->GetWidth() << "x" << texture->GetHeight() << ")" << std::endl;
-            }
-            else if (!texturePath.empty())
-            {
-                std::cout << "World: material[" << materialIndex << "] " << materialName
-                          << " texture '" << texturePath
-                          << "' failed to load, use vertex color" << std::endl;
-            }
-            else
-            {
-                std::cout << "World: material[" << materialIndex << "] " << materialName
-                          << " (no map_Kd, use vertex color)" << std::endl;
-            }
-        }
-        std::cout << "World: mary textures loaded: " << texturedMaterialCount << "/"
-                  << mesh.materials.size() << " materials" << std::endl;
-    }
-    else
+    // 角色模型：相机正前方偏左，是场景主体；加载失败时回退到测试三角形。
+    if (addModel(WorldConfig::MODEL_PATH, "character model", WorldConfig::MODEL_POSITION, glm::vec3(0.0f),
+                 WorldConfig::MODEL_SCALE) == nullptr)
     {
-        std::cerr << "World: failed to load model '" << WorldConfig::MODEL_PATH << "': "
-                  << loadError << "\nWorld: falling back to the RGB test triangle." << std::endl;
-
         // 回退：原来的彩色三角形，保证窗口里仍然有可见内容。
         auto triangle = std::make_shared<Triangle>(
             Vertex(glm::vec4(0.0f, 1.0f, 0.0f, 1.0f), glm::vec3(0.0f, 0.0f, 1.0f), glm::vec2(0.5f, 1.0f), Color(255, 0, 0, 255)),
@@ -331,6 +347,10 @@ void World::BuildScene()
         triangle->SetPosition(glm::vec4(0.0f, 0.0f, -3.0f, 1.0f));
         objects.push_back(triangle);
     }
+
+    // 跑车模型：角色右后方，静止摆放（自转角速度为 0），初始 20° 朝向呈三分之四视角。
+    addModel(WorldConfig::CAR_MODEL_PATH, "car model", WorldConfig::CAR_POSITION, WorldConfig::CAR_BASE_ROTATION,
+             WorldConfig::CAR_SCALE);
 
     // 主光：右上前方的白色点光源。
     Light keyLight;

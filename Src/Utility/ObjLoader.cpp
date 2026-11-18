@@ -274,7 +274,9 @@ void LoadMaterialLibrary(const fs::path& mtlPath,
             }
             else
             {
-                materials.emplace_back();
+                // emplace_back() 只会默认构造一个空的 shared_ptr，必须先 make_shared
+                // 再调用成员函数，否则会解引用空指针崩溃。
+                materials.push_back(std::make_shared<Material>());
                 materials.back()->SetName(name);
                 materialIndex.emplace(name, materials.size() - 1);
                 currentMaterial = static_cast<std::int64_t>(materials.size() - 1);
@@ -452,6 +454,13 @@ bool ObjLoader::Load(const std::string& path, ObjMesh& outMesh, std::string* err
     {
         // .mtl 的路径相对 .obj 所在目录。
         const fs::path libraryPath = objPath.parent_path() / fs::path(library);
+        std::error_code libraryError;
+        if (!fs::is_regular_file(libraryPath, libraryError))
+        {
+            // 材质库缺失不是致命错误：几何体仍然加载，材质退化为默认白色。
+            std::cerr << "ObjLoader: warning: material library '" << library
+                      << "' not found, materials fall back to default white\n";
+        }
         LoadMaterialLibrary(libraryPath, materialIndex, materials);
     }
 
@@ -481,7 +490,7 @@ bool ObjLoader::Load(const std::string& path, ObjMesh& outMesh, std::string* err
         auto existing = materialIndex.find(name);
         if (existing == materialIndex.end())
         {
-            materials.emplace_back();
+            materials.push_back(std::make_shared<Material>());
             materials.back()->SetName(name);
             materialIndex.emplace(name, materials.size() - 1);
             existing = materialIndex.find(name);

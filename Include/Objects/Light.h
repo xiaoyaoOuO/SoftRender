@@ -23,8 +23,11 @@ public:
     float getIntensity() const { return intensity; }
     void setIntensity(float newIntensity) { intensity = newIntensity; }
 
+    glm::vec3 getDirection() const;
+
 private:
     LightType type;
+    glm::vec3 direction; // Spot 和 Directional 光源的方向，单位向量，世界空间`
     Color color;
     float intensity;
 };

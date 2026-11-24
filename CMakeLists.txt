@@ -32,6 +32,7 @@ add_executable(SoftRender
     Src/Utility/ObjLoader.cpp
     Src/Utility/StbImageImpl.cpp
     Src/Vertex/Vertex.cpp
+    Src/Shader/ShaderPass.cpp
 )
 
 target_include_directories(SoftRender PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Include")

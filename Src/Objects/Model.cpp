@@ -66,7 +66,7 @@ std::vector<std::array<Vertex, 3>> Model::getVertices() const
     return vertices;
 }
 
-std::shared_ptr<const Material> Model::GetTriangleMaterial(std::size_t triangleIndex) const
+const Material* Model::GetTriangleMaterial(std::size_t triangleIndex) const
 {
     // getVertices() 按 mesh.triangles 的原顺序返回三角形
     if (!loaded || triangleIndex >= mesh.triangleMaterialIndices.size())
@@ -79,5 +79,5 @@ std::shared_ptr<const Material> Model::GetTriangleMaterial(std::size_t triangleI
     {
         return nullptr;
     }
-    return mesh.materials[materialIndex];
+    return mesh.materials[materialIndex].get();
 }

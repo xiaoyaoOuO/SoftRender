@@ -14,7 +14,7 @@ Object::~Object()
 const Texture2D* Object::GetTriangleDiffuseTexture(std::size_t triangleIndex) const
 {
     // 默认实现（基类虚函数）返回 nullptr，因此无材质的物体走顶点色路径。
-    const Material* material = GetTriangleMaterial(triangleIndex).get();
+    const Material* material = GetTriangleMaterial(triangleIndex);
     return (material != nullptr) ? material->GetDiffuseTexture() : nullptr;
 }
 

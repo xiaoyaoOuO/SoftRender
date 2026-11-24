@@ -19,7 +19,7 @@ public:
     virtual std::vector<std::array<Vertex, 3>> getVertices() const = 0;
 
     // 第 triangleIndex 个三角形（与 getVertices() 返回顺序一致）使用的材质；
-    virtual std::shared_ptr<const Material> GetTriangleMaterial(std::size_t /*triangleIndex*/) const
+    virtual const Material* GetTriangleMaterial(std::size_t /*triangleIndex*/) const
     {
         return nullptr;
     }

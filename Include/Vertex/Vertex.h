@@ -43,7 +43,7 @@ public:
     glm::vec4 worldPosition; //世界坐标
     glm::vec3 worldNormal; //世界法线
     glm::vec2 uv; //纹理坐标
-    std::shared_ptr<const Material> material = nullptr;
+    const Material* material = nullptr;
     float inv_w; //透视除法的倒数
     Color color; //颜色
 };

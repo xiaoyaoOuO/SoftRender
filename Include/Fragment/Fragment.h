@@ -11,7 +11,7 @@ private:
     glm::vec3 worldNormal = glm::vec3(0.0f, 0.0f, 1.0f);
     glm::vec2 uv = glm::vec2(0.0f); //透视校正后的纹理坐标
     float uvLod = 0.0f; //三线性采样用的 mip 级别（由屏幕空间 UV 导数算出）
-    std::shared_ptr<const Material> material = nullptr; //该片元所属三角形的材质；nullptr = 走顶点色路径
+    const Material* material = nullptr; //该片元所属三角形的材质；nullptr = 走顶点色路径
     Color color = Color(255, 255, 255, 255);
 
 public:
@@ -19,7 +19,7 @@ public:
     Fragment() = default;
 
     Fragment(glm::vec4 worldPosition, glm::vec3 worldNormal, glm::vec2 uv, float uvLod,
-             std::shared_ptr<const Material> material, Color color)
+             const Material* material, Color color)
         : worldPosition(worldPosition)
         , worldNormal(worldNormal)
         , uv(uv)
@@ -33,6 +33,6 @@ public:
     const glm::vec3& getWorldNormal() const { return worldNormal; }
     const glm::vec2& getUv() const { return uv; }
     float getUvLod() const { return uvLod; }
-    const Material* getMaterial() const { return material.get(); }
+    const Material* getMaterial() const { return material; }
     const Color& getColor() const { return color; }
 };

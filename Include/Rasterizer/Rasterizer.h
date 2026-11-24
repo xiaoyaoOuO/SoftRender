@@ -61,17 +61,12 @@ public:
     // color 为需要插值的逐顶点颜色。
     void Rasterize(const std::vector<std::array<VertexOut, 3>>& triangles);
 
-    // 对光栅化阶段收集的片元做 Blinn-Phong 光照，并写回颜色缓冲。
-    void HandleLight(std::vector<Light>& lights,const glm::vec3& cameraPosition, const WorldLightConfig& lightConfig);
-
     int GetWidth() const;
     int GetHeight() const;
 
-    // 行主序的 RGBA 颜色缓冲，第 0 行是图像顶部那一行。
-    const std::vector<glm::u8vec4>& GetColorBuffer() const;
-
     bool IsOutsideScreen(const std::array<VertexOut, 3>& triangle) const;
 
+    const std::vector<std::pair<std::size_t, Fragment>>& GetFragments() const { return fragments; }
 
     /// @brief 将三角形的屏幕空间重心坐标转换为世界空间位置。
     /// @param triangle 三角形的三个顶点，包含世界空间位置。
@@ -87,25 +82,20 @@ public:
     glm::vec2 GetVertexUv(const std::array<VertexOut, 3>& triangle, const std::array<float, 3>& ScreenSpaceweights) const;
 
 private:
-    // 后处理抗锯齿（FXAA 简化版）：按亮度检测边缘方向，沿边缘做 5 抽头加权平均，
-    void ApplyAntiAliasing();
-
-    std::vector<glm::u8vec4> colorBuffer; // 存储像素颜色的帧缓冲
     std::vector<float> depthBuffer; // 存储 NDC 深度值的深度缓冲
     // 片元按光栅化顺序紧凑存放，像素 -> 槽位用一张索引表（RasterizerUtils::NO_FRAGMENT表示无片元）。
     std::vector<std::pair<std::size_t, Fragment>> fragments;
     std::vector<std::uint32_t> fragmentSlot;
 
+public:
     // 本帧已写片元的像素包围盒（用于把裂缝修补/抗锯齿限制在模型覆盖区域，
     // 避免对整屏 92 万像素做全量后处理）。空包围盒时 max < min。
     int dirtyMinX = 0;
     int dirtyMaxX = -1;
     int dirtyMinY = 0;
     int dirtyMaxY = -1;
-    // 后处理复用的缓冲（在 Resize 里分配，避免每帧堆分配）。
-    std::vector<float> aaSamples;          // 亮度
-    std::vector<glm::u8vec4> aaResult;     // 抗锯齿输出副本
 
+private:
     void ResetDirtyBounds();
 
     int width;  // 帧缓冲宽度

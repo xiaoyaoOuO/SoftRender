@@ -245,9 +245,12 @@ void World::Tick(float deltaTime)
 
     // 模型变换 + 视图投影：逐物体、逐三角形处理
     std::vector<std::array<VertexOut, 3>> ndcTriangles;
+    std::vector<std::array<Vertex, 3>> AllTriangles;
+    AllTriangles.reserve(objects.size() * 10000); // 预分配空间，避免频繁 realloc。
     for (auto& object : objects)
     {
         const std::vector<std::array<Vertex, 3>> objectTriangles = object->getVertices();
+        AllTriangles.insert(AllTriangles.end(), objectTriangles.begin(), objectTriangles.end());
         ndcTriangles.reserve(ndcTriangles.size() + objectTriangles.size());
 
         for (std::size_t triangleIndex = 0; triangleIndex < objectTriangles.size(); ++triangleIndex)
@@ -291,10 +294,14 @@ void World::Tick(float deltaTime)
 
     rasterizer.Clear(WorldConfig::BACKGROUND_COLOR);
     rasterizer.Rasterize(ndcTriangles);
-    // 对各片元执行 Blinn-Phong 光照并写回颜色缓冲。
-    rasterizer.HandleLight(lights, camera.GetPosition(), lightConfig);
+    shaderPass.SetFXAAParameters(rasterizer.GetWidth(), rasterizer.GetHeight(),
+        rasterizer.dirtyMinX, rasterizer.dirtyMaxX, rasterizer.dirtyMinY, rasterizer.dirtyMaxY);
 
-    screen.Present(rasterizer.GetColorBuffer());
+    shaderPass.GenerateShadowMaps(lights, AllTriangles);
+    // 对各片元执行 Blinn-Phong 光照并写回颜色缓冲。
+    shaderPass.HandleLight(rasterizer.GetFragments(), lights, camera.GetPosition(), lightConfig);
+
+    screen.Present(shaderPass.GetColorBuffer());
 }
 
 void World::BuildScene()

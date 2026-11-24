@@ -32,7 +32,7 @@ public:
     std::vector<std::array<Vertex, 3>> getVertices() const override;
 
     // 面级材质：用 ObjMesh::triangleMaterialIndices 查材质表。
-    std::shared_ptr<const Material> GetTriangleMaterial(std::size_t triangleIndex) const override;
+    const Material* GetTriangleMaterial(std::size_t triangleIndex) const override;
 
 private:
     ObjMesh mesh;

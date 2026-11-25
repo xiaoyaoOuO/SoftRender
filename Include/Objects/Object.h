@@ -27,6 +27,10 @@ public:
     // 便利封装：该三角形的漫反射贴图；无材质 / 材质无可用贴图时返回 nullptr。
     const Texture2D* GetTriangleDiffuseTexture(std::size_t triangleIndex) const;
 
+    // 是否参与阴影贴图的投射（阴影“投射者”）。默认所有物体都投射；
+    // 纯接收者（例如地面）可以返回 false，省掉它在光源深度通道里的光栅化。
+    virtual bool CastsShadow() const { return true; }
+
     void SetPosition(const glm::vec4& newPosition);
     const glm::vec4& GetPosition() const;
 

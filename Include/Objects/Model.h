@@ -5,7 +5,7 @@
 
 #include "glm/glm.hpp"
 #include "Objects/Object.h"
-#include "Utilty/ObjLoader.h"
+#include "Utility/ObjLoader.h"
 
 // 从 .obj 加载的网格物体。
 // getVertices() 把模型空间的三角形乘上模型矩阵（与 Triangle 相同的顺序：

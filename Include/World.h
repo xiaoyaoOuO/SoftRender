@@ -6,7 +6,7 @@
 #include "Rasterizer/Rasterizer.h"
 #include "Screen/Screen.h"
 #include "Shader/ShaderPass.h"
-
+#include "Utility/Clipper.h"
 #include <memory>
 #include <string>
 #include <vector>
@@ -31,8 +31,7 @@ public:
     bool SnapshotFailed() const;
 
 private:
-    // 创建场景：从 assets 加载角色模型与跑车模型并摆到相机前方，
-    // 再布置两盏点光源（角色模型加载失败时回退到测试用的彩色三角形）。
+    // 创建场景
     void BuildScene();
 
     // 帧率统计
@@ -41,7 +40,12 @@ private:
     // 把当前帧率/帧时间拼进窗口标题（如 "SoftRender | FPS 59.9  16.7 ms"）。
     std::string FormatWindowTitle() const;
 
+    void RefreshWorldTriangles();
+
     std::vector<std::shared_ptr<Object>> objects;
+
+    // 角色物体（绕自身 Y 轴旋转、并投射阴影）；模型加载失败时为空。
+    std::shared_ptr<Object> characterObject;
 
     std::vector<Light> lights;
 
@@ -67,4 +71,12 @@ private:
     int statisticsWindowFrames = 0;        // 当前统计窗口内的帧数。
     float displayFps = 0.0f;               // 最近一个完整窗口的平均帧率。
     float displayFrameMilliseconds = 0.0f; // 最近一个完整窗口的平均帧时间（毫秒）。
+
+private:
+    // 世界空间三角形：既送给阴影贴图的光源深度通道，也用于主相机光栅化。
+    std::vector<std::array<Vertex, 3>> worldTriangles;
+    // 只包含阴影投射者的三角形（地面这类纯接收者不参与深度通道）。
+    std::vector<std::array<Vertex, 3>> shadowCasterTriangles;
+    // 完全位于视锥内的三角形（已做透视除法），交给主光栅化器。
+    std::vector<std::array<VertexOut, 3>> ndcTriangles;
 };

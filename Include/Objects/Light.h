@@ -23,6 +23,9 @@ public:
     float getIntensity() const { return intensity; }
     void setIntensity(float newIntensity) { intensity = newIntensity; }
 
+    // 光源的“传播方向”（光线的行进方向，世界空间，内部会归一化）。
+    // 例如平行光设为 (0.3, -1, 0.2) 表示光线从上往下、略往右下照射；
+    void SetDirection(const glm::vec3& newDirection) { direction = newDirection; }
     glm::vec3 getDirection() const;
 
 private:

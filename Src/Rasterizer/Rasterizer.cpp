@@ -244,11 +244,15 @@ int Rasterizer::GetHeight() const
 
 bool Rasterizer::IsOutsideScreen(const std::array<VertexOut, 3> &triangle) const
 {
-    // 简单的裁剪替代方案：只要有一个顶点位于 NDC 立方体之外，整个三角形就被丢弃
+    // 三角形在 World 里已经用 Sutherland-Hodgman 裁剪到 6 个视锥平面内，
+    // 这里的检查只是对浮点误差的防御，因此留一点容差（其余情况不应再触发）。
+    constexpr float kTolerance = 1e-4f;
     for (int i = 0; i < 3; ++i)
     {
         const glm::vec4& ndc = triangle[i].clipSpacePosition;
-        if (ndc.x < -1.0f || ndc.x > 1.0f || ndc.y < -1.0f || ndc.y > 1.0f || ndc.z < -1.0f || ndc.z > 1.0f)
+        if (ndc.x < -1.0f - kTolerance || ndc.x > 1.0f + kTolerance ||
+            ndc.y < -1.0f - kTolerance || ndc.y > 1.0f + kTolerance ||
+            ndc.z < -1.0f - kTolerance || ndc.z > 1.0f + kTolerance)
         {
             return true; // 顶点在屏幕外
         }

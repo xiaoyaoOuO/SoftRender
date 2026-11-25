@@ -1,6 +1,7 @@
 #include "Objects/Light.h"
 
-Light::Light() : type(LightType::Point), color(Color::White), intensity(1.0f)
+Light::Light()
+    : type(LightType::Point), direction(0.0f, -1.0f, 0.0f), color(Color::White), intensity(1.0f)
 {
 }
 

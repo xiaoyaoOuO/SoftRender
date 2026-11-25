@@ -1,4 +1,4 @@
-#include "Utilty/ObjLoader.h"
+#include "Utility/ObjLoader.h"
 
 #include <algorithm>
 #include <cctype>

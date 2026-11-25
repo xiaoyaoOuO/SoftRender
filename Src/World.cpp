@@ -2,9 +2,11 @@
 
 #include "Material/Material.h"
 #include "Objects/Model.h"
+#include "Objects/Plane.h"
 #include "Objects/Triangle.h"
 #include "Texture/Texture.h"
-#include "Utilty/ObjLoader.h"
+#include "Utility/ObjLoader.h"
+#include "Utility/Clipper.h"
 
 #include <algorithm>
 #include <array>
@@ -17,50 +19,35 @@
 
 namespace WorldConfig
 {
-    // 场景物体绕自身 Y 轴旋转的角速度（度/秒）。
+    // 角色绕自身 Y 轴旋转的角速度（度/秒）。
     constexpr float ROTATION_SPEED_DEGREES = 30.0f;
     // 单步最长时长；窗口拖动或卡顿后避免动画跳变。
     constexpr float MAX_DELTA_TIME = 0.1f;
     // 帧率统计窗口（秒）：窗口越长数字越稳定，越短越灵敏。
     constexpr double FPS_STATISTICS_WINDOW_SECONDS = 0.5;
-    // 测试场景的深色背景。
+    // 测试场景的深色背景：阴影/暗部仍然能和背景区分开。
     const Color BACKGROUND_COLOR = Color::Black;
 
     // 要加载的模型（相对 assets 目录的路径，ObjLoader 会在多个搜索根下查找）。
     const char* const MODEL_PATH = "assets/mary/mary.obj";
 
-    // 模型位置：角色略偏左，给右侧的跑车让出取景空间。
-    const glm::vec4 MODEL_POSITION(-1.9f, -1.704f, -5.2f, 1.0f);
+    // 角色位置：放在场景正中间（x = 0，相机正前方 z = -5.2，画面水平居中）。
+    // y = -1.704 让模型脚底（模型空间 y ≈ 0）落在 y ≈ -1.70 的地面上。
+    const glm::vec4 MODEL_POSITION(0.0f, -1.704f, -5.2f, 1.0f);
     const glm::vec3 MODEL_SCALE(1.0f, 1.0f, 1.0f);
 
-    // 跑车模型：资产包里只有 .obj/.fbx/.blend，没有 .mtl，所以它的材质会退化成
-    // 默认白材质（ObjLoader 会打印一行 warning）。模型自身尺寸约 38 x 10 x 20
-    // （长 Z x 高 Y x 宽 X），缩放 0.22 后长度约 8.4、高度约 2.2，与 mary（高 3.4）
-    // 保持真实比例；初始朝向绕 Y 轴 20°，呈三分之四视角。
-    const char* const CAR_MODEL_PATH = "assets/82-koenigsegg-agera/uploads_files_2792345_Koenigsegg.obj";
-    const glm::vec4 CAR_POSITION(0.85f, -1.688f, -10.8f, 1.0f);
-    const glm::vec3 CAR_SCALE(0.22f, 0.22f, 0.22f);
-    const glm::vec3 CAR_BASE_ROTATION(0.0f, 20.0f, 0.0f);
+    // 地面：Plane 是 1x1 的单位平面（以自身中心为原点、法线 +Y），
+    // 这里缩放到 24x24。平面比相机视野大，超出视锥的部分由裁剪管线切掉。
+    // 放在角色脚底略低一点，避免脚和地面深度完全相同。
+    const glm::vec4 PLANE_POSITION(0.0f, -1.706f, -5.2f, 1.0f);
+    const glm::vec3 PLANE_SCALE(24.0f, 1.0f, 24.0f);
+    const Color PLANE_COLOR(176, 176, 176, 255);
 
-    // 主光：右上前方的白色点光源，负责体积感。
-    const glm::vec4 KEY_LIGHT_POSITION(3.0f, 4.0f, -2.0f, 1.0f);
-    constexpr float KEY_LIGHT_INTENSITY = 4.5f;
-    // 补光：左前方偏下、偏冷的点光源，避免背光面死黑。
-    const glm::vec4 FILL_LIGHT_POSITION(-4.0f, 1.0f, -4.0f, 1.0f);
-    constexpr float FILL_LIGHT_INTENSITY = 2.5f;
-
-    bool IsInsideFrustum(const glm::vec4& position)
-    {
-        if(abs(position.w) <= RasterizerUtils::EPSILON)
-        {
-            return false; // w = 0 的顶点位于无穷远处，无法判断是否在视锥内。
-        }
-
-        // 简单的裁剪替代方案：只要有一个顶点位于 clip space 之外，整个三角形就被丢弃。
-        return position.x >= -position.w && position.x <= position.w &&
-            position.y >= -position.w && position.y <= position.w &&
-            position.z >= -position.w && position.z <= position.w;
-    }
+    // 主光：平行光，shadow map 的测试重点。
+    // direction 是光线的“传播方向”：从上往下、略向 +x/-z 偏，即从画面左前上方照过来。
+    // 这样角色正面受光，阴影投在她的右后方地面上，不会被角色自己挡住。
+    const glm::vec3 SUN_LIGHT_DIRECTION(0.55f, -1.0f, -0.45f);
+    constexpr float SUN_LIGHT_INTENSITY = 1.0f;
 
     // 材质名可能包含非 ASCII（中文）字符：Windows 控制台默认按 GBK 解释 UTF-8 字节会乱码，
     // 因此只在名字是纯可打印 ASCII 时才原样打印，否则用占位符。
@@ -224,6 +211,13 @@ std::string World::FormatWindowTitle() const
     return baseWindowTitle + " | " + statistics;
 }
 
+void World::RefreshWorldTriangles()
+{
+    worldTriangles.clear();
+    shadowCasterTriangles.clear();
+    ndcTriangles.clear();
+}
+
 void World::Tick(float deltaTime)
 {
     screen.PollEvents();
@@ -240,65 +234,89 @@ void World::Tick(float deltaTime)
     }
     firstTick = false;
 
+    // 角色绕自身 Y 轴缓慢旋转（--time 决定起始角度）。阴影贴图每帧重建，
+    // 所以地面上的阴影会跟随角色一起旋转。
+    if (characterObject != nullptr)
+    {
+        characterObject->SetRotation(
+            glm::vec3(0.0f, WorldConfig::ROTATION_SPEED_DEGREES * elapsedTime, 0.0f));
+    }
+
     // 视图投影变换：世界空间 -> 裁剪空间。
     const glm::mat4 viewProjectionMatrix = camera.getProjectionMatrix() * camera.getViewMatrix();
 
-    // 模型变换 + 视图投影：逐物体、逐三角形处理
-    std::vector<std::array<VertexOut, 3>> ndcTriangles;
-    std::vector<std::array<Vertex, 3>> AllTriangles;
-    AllTriangles.reserve(objects.size() * 10000); // 预分配空间，避免频繁 realloc。
+    // 刷新世界空间三角形缓存：worldTriangles、shadowCasterTriangles、ndcTriangles。
+    RefreshWorldTriangles();
+
+    std::array<ClipVertex, 3> inputTriangle;
+    std::array<ClipVertex, kMaxClipPolygonVertices> clippedPolygon;
+
     for (auto& object : objects)
     {
         const std::vector<std::array<Vertex, 3>> objectTriangles = object->getVertices();
-        AllTriangles.insert(AllTriangles.end(), objectTriangles.begin(), objectTriangles.end());
+        worldTriangles.insert(worldTriangles.end(), objectTriangles.begin(), objectTriangles.end());
+        if (object->CastsShadow())
+        {
+            shadowCasterTriangles.insert(shadowCasterTriangles.end(), objectTriangles.begin(), objectTriangles.end());
+        }
         ndcTriangles.reserve(ndcTriangles.size() + objectTriangles.size());
 
         for (std::size_t triangleIndex = 0; triangleIndex < objectTriangles.size(); ++triangleIndex)
         {
             const std::array<Vertex, 3>& triangle = objectTriangles[triangleIndex];
+            // 材质是面级属性：同一三角形的三个顶点共享同一个材质指针。
+            const Material* material = object->GetTriangleMaterial(triangleIndex);
 
-            // 这里只需要变换位置（法线已经是世界空间的，不需要再变一次），
-            const std::array<glm::vec4, 3> clipPositions = {
-                viewProjectionMatrix * triangle[0].getPosition(),
-                viewProjectionMatrix * triangle[1].getPosition(),
-                viewProjectionMatrix * triangle[2].getPosition()
-            };
+            for (int i = 0; i < 3; ++i)
+            {
+                // 只变换位置（法线已经由 getVertices() 变到世界空间）。
+                inputTriangle[i].clipPosition = viewProjectionMatrix * triangle[i].getPosition();
+                inputTriangle[i].worldPosition = triangle[i].getPosition();
+                inputTriangle[i].worldNormal = triangle[i].getNormal();
+                inputTriangle[i].uv = triangle[i].getUv();
+                inputTriangle[i].color = triangle[i].getColor();
+                inputTriangle[i].material = material;
+            }
 
-            // 丢弃存在相机后方顶点的三角形（简单的裁剪替代方案，
-            // NDC 之外的三角形由光栅化器丢弃）。
-            bool behindCamera = WorldConfig::IsInsideFrustum(clipPositions[0]) == false ||
-                                 WorldConfig::IsInsideFrustum(clipPositions[1]) == false ||
-                                 WorldConfig::IsInsideFrustum(clipPositions[2]) == false;
-            if (behindCamera)
+            // 把三角形裁剪到 6 个视锥平面内（齐次裁剪空间，w 尚未除）。
+            const int polygonVertexCount = ClipTriangleAgainstFrustum(inputTriangle, clippedPolygon);
+            if (polygonVertexCount < 3)
             {
                 continue;
             }
 
-            std::array<VertexOut, 3> ndcTriangle;
-            // 透视除法：裁剪空间 -> 归一化设备坐标（NDC）。
-            for (int i = 0; i < 3; ++i)
+            // 扇形三角化：裁剪得到的凸多边形拆成若干完全位于视锥内的三角形。
+            for (int k = 1; k + 1 < polygonVertexCount; ++k)
             {
-                ndcTriangle[i].inv_w = 1.0f / clipPositions[i].w;
-                ndcTriangle[i].clipSpacePosition = clipPositions[i] * ndcTriangle[i].inv_w;
-                // getVertices() 已按 Object 的约定返回世界空间位置/法线，这里直接透传。
-                ndcTriangle[i].worldPosition = triangle[i].getPosition();
-                ndcTriangle[i].worldNormal = triangle[i].getNormal();
-                ndcTriangle[i].uv = triangle[i].getUv();
-                // 材质是面级属性：同一三角形的三个顶点共享同一个材质指针。
-                ndcTriangle[i].material = object->GetTriangleMaterial(triangleIndex);
-                ndcTriangle[i].color = triangle[i].getColor();
+                const std::array<const ClipVertex*, 3> polygonTriangle = {
+                    &clippedPolygon[0], &clippedPolygon[k], &clippedPolygon[k + 1]};
+                std::array<VertexOut, 3> ndcTriangle;
+                for (int i = 0; i < 3; ++i)
+                {
+                    const ClipVertex& vertex = *polygonTriangle[i];
+                    // 透视除法：裁剪空间 -> 归一化设备坐标（NDC）。
+                    ndcTriangle[i].inv_w = 1.0f / vertex.clipPosition.w;
+                    ndcTriangle[i].clipSpacePosition = vertex.clipPosition * ndcTriangle[i].inv_w;
+                    ndcTriangle[i].worldPosition = vertex.worldPosition;
+                    ndcTriangle[i].worldNormal = vertex.worldNormal;
+                    ndcTriangle[i].uv = vertex.uv;
+                    ndcTriangle[i].material = vertex.material;
+                    ndcTriangle[i].color = vertex.color;
+                }
+                ndcTriangles.push_back(ndcTriangle);
             }
-            ndcTriangles.push_back(ndcTriangle);
         }
     }
+
+    // 阴影贴图必须在光照之前生成：光照阶段用它在光源空间做深度比较。
+    shaderPass.GenerateShadowMaps(lights, worldTriangles, shadowCasterTriangles);
 
     rasterizer.Clear(WorldConfig::BACKGROUND_COLOR);
     rasterizer.Rasterize(ndcTriangles);
     shaderPass.SetFXAAParameters(rasterizer.GetWidth(), rasterizer.GetHeight(),
         rasterizer.dirtyMinX, rasterizer.dirtyMaxX, rasterizer.dirtyMinY, rasterizer.dirtyMaxY);
 
-    shaderPass.GenerateShadowMaps(lights, AllTriangles);
-    // 对各片元执行 Blinn-Phong 光照并写回颜色缓冲。
+    // 对各片元执行 Blinn-Phong 光照（平行光带 shadow map）并写回颜色缓冲。
     shaderPass.HandleLight(rasterizer.GetFragments(), lights, camera.GetPosition(), lightConfig);
 
     screen.Present(shaderPass.GetColorBuffer());
@@ -309,8 +327,7 @@ void World::BuildScene()
     objects.clear();
     lights.clear();
 
-    // 加载一个模型并按「位置 / 初始朝向 / 缩放 / 自转角速度」摆进场景；失败时返回 nullptr。
-    // ObjLoader 会自动在可执行文件目录、工作目录及其祖先里查找 assets/...
+    // 加载一个模型并按「位置 / 初始朝向 / 缩放」摆进场景；失败时返回 nullptr。
     const auto addModel = [this](const char* path, const char* label, const glm::vec4& position,
                                  const glm::vec3& baseRotation, const glm::vec3& scale
                                  ) -> std::shared_ptr<Model>
@@ -342,9 +359,10 @@ void World::BuildScene()
         return model;
     };
 
-    // 角色模型：相机正前方偏左，是场景主体；加载失败时回退到测试三角形。
-    if (addModel(WorldConfig::MODEL_PATH, "character model", WorldConfig::MODEL_POSITION, glm::vec3(0.0f),
-                 WorldConfig::MODEL_SCALE) == nullptr)
+    // 角色模型：放在场景正中间，是场景主体；加载失败时回退到测试三角形。
+    characterObject = addModel(WorldConfig::MODEL_PATH, "character model", WorldConfig::MODEL_POSITION,
+                               glm::vec3(0.0f), WorldConfig::MODEL_SCALE);
+    if (characterObject == nullptr)
     {
         // 回退：原来的彩色三角形，保证窗口里仍然有可见内容。
         auto triangle = std::make_shared<Triangle>(
@@ -355,23 +373,23 @@ void World::BuildScene()
         objects.push_back(triangle);
     }
 
-    // 跑车模型：角色右后方，静止摆放（自转角速度为 0），初始 20° 朝向呈三分之四视角。
-    addModel(WorldConfig::CAR_MODEL_PATH, "car model", WorldConfig::CAR_POSITION, WorldConfig::CAR_BASE_ROTATION,
-             WorldConfig::CAR_SCALE);
+    // 地面：角色脚底的平面，用来接收角色投下的阴影。
+    auto groundPlane = std::make_shared<Plane>(WorldConfig::PLANE_COLOR);
+    groundPlane->SetPosition(WorldConfig::PLANE_POSITION);
+    groundPlane->SetScale(WorldConfig::PLANE_SCALE);
+    objects.push_back(groundPlane);
+    std::cout << "World: added ground plane " << WorldConfig::PLANE_SCALE.x << " x " << WorldConfig::PLANE_SCALE.z
+              << " at y = " << WorldConfig::PLANE_POSITION.y << std::endl;
 
-    // 主光：右上前方的白色点光源。
-    Light keyLight;
-    keyLight.setType(LightType::Point);
-    keyLight.SetPosition(WorldConfig::KEY_LIGHT_POSITION);
-    keyLight.setColor(Color(255, 255, 255, 255));
-    keyLight.setIntensity(WorldConfig::KEY_LIGHT_INTENSITY);
-    lights.push_back(keyLight);
+    // 主光：平行光。所有几何都投/接阴影，阴影贴图由 ShaderPass 生成。
+    Light sunLight;
+    sunLight.setType(LightType::Directional);
+    sunLight.SetDirection(WorldConfig::SUN_LIGHT_DIRECTION);
+    sunLight.setColor(Color(255, 255, 255, 255));
+    sunLight.setIntensity(WorldConfig::SUN_LIGHT_INTENSITY);
+    lights.push_back(sunLight);
 
-    // 补光：左前方偏下的冷色点光源。
-    Light fillLight;
-    fillLight.setType(LightType::Point);
-    fillLight.SetPosition(WorldConfig::FILL_LIGHT_POSITION);
-    fillLight.setColor(Color(120, 150, 255, 255));
-    fillLight.setIntensity(WorldConfig::FILL_LIGHT_INTENSITY);
-    lights.push_back(fillLight);
+    worldTriangles.reserve(objects.size() * 10000); // 预分配空间，避免频繁 realloc。
+    shadowCasterTriangles.reserve(worldTriangles.capacity());
+    ndcTriangles.reserve(worldTriangles.capacity());
 }

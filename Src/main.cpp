@@ -6,7 +6,7 @@
 #include <iostream>
 #include <string>
 
-#include "Utilty/ObjLoader.h"
+#include "Utility/ObjLoader.h"
 #include "World.h"
 
 namespace

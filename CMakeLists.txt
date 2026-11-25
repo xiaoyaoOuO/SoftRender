@@ -25,7 +25,9 @@ add_executable(SoftRender
     Src/Objects/Light.cpp
     Src/Objects/Model.cpp
     Src/Objects/Object.cpp
+    Src/Objects/Plane.cpp
     Src/Objects/Triangle.cpp
+    Src/Utility/Clipper.cpp
     Src/Rasterizer/Rasterizer.cpp
     Src/Screen/Screen.cpp
     Src/Texture/Texture.cpp

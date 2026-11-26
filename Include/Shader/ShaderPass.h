@@ -1,6 +1,7 @@
 #pragma once
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <utility>
 #include <vector>
 
@@ -13,8 +14,8 @@
 class ShaderPass
 {
 public:
-    // 阴影贴图分辨率和屏幕保持一致
-    int SHADOW_MAP_SIZE = 2048;
+    // 阴影贴图边长。固定常量，不再随 framebuffer 尺寸变化
+    static constexpr int SHADOW_MAP_SIZE = 1024;
 
     void HandleLight(const std::vector<std::pair<std::size_t, Fragment>>& fragments,
          const std::vector<Light>& lights, const glm::vec3& cameraPosition, const WorldLightConfig& lightConfig);
@@ -24,35 +25,48 @@ public:
 
     const std::vector<glm::u8vec4>& GetColorBuffer() const { return colorBuffer; }
 
-    // 为所有平行光生成（每帧重建）阴影贴图。必须在 HandleLight 之前调用。
-    //   sceneTriangles  - 场景全部几何，用于拟合光源的正交视锥（阴影贴图要覆盖接收者）；
-    //   casterTriangles - 只包含投射者（Object::CastsShadow() 为 true 的物体），
-    //                     用于深度通道的光栅化，省掉纯接收者（如地面）的开销。
-    // 点光源 / 聚光灯需要 cube shadow map，目前不生成阴影（它们的阴影贴图保持无效）。
+    ///@brief 为所有平行光生成阴影贴图。必须在 HandleLight 之前调用。
+    ///@param lights - 场景中的光源列表。
+    ///@param sceneTriangles - 场景中所有几何体的三角形集合。
+    ///@param casterTriangles - 只包含投射者（Object::CastsShadow() 为 true 的物体），用于拟合包围球和深度通道的光栅化。
+    ///@note 点光源 / 聚光灯需要 cube shadow map，目前不生成阴影（它们的阴影贴图保持无效）。
     void GenerateShadowMaps(const std::vector<Light>& lights,
         const std::vector<std::array<Vertex, 3>>& sceneTriangles,
         const std::vector<std::array<Vertex, 3>>& casterTriangles);
 
 private:
-    // 一个平行光的阴影贴图。正交投影按整个场景（所有三角形的世界空间 AABB）拟合，
-    // 深度存的是「沿光线传播方向的世界距离」：数值越小越靠近光源，便于直接用
-    // 世界单位做偏移（bias）。
+    // PCF 采样核规模：每个像素 8 个 Vogel 盘采样点 + 16 种预旋转角度。
+    static constexpr int PCF_TAP_COUNT = 8;
+    static constexpr int PCF_ROTATION_COUNT = 16;
+
+    // 一个平行光的阴影贴图。
+    // 与世界空间的关系全部写成仿射系数（几个 dot 就能算出贴图坐标），这样片元侧
+    // 不需要做任何 mat4 乘法：
+    //     texelX = dot(texelAxisX, p) + texelOffset.x      （p 为世界位置）
+    //     depth  = dot(lightDirection, p)                  （沿光传播方向的世界距离）
+    // 深度量化成 uint16 存放：0xFFFF 表示「这个纹素没有遮挡物」。
     struct ShadowMap
     {
         bool valid = false;
-        int size = 0;
-        glm::mat4 lightSpaceMatrix{1.0f};           // 世界空间 -> 光源裁剪空间
-        glm::vec3 lightDirection{0.0f, -1.0f, 0.0f}; // 光的传播方向（单位向量）
-        float texelWorldSize = 0.0f;                 // 一个纹素覆盖的世界尺寸（用于计算 bias）
-        std::vector<float> depth;                    // 行主序深度缓冲
+        int size = 0;                                ///< 贴图边长（当前恒为 SHADOW_MAP_SIZE）
+        std::vector<std::uint16_t> depth;            ///< 行主序量化深度，size*size
+        glm::vec3 lightDirection{0.0f, -1.0f, 0.0f}; ///< 光的传播方向（单位向量）
+        glm::vec3 texelAxisX{0.0f};                  ///< 世界位置 -> 贴图 x 的仿射系数
+        glm::vec3 texelAxisY{0.0f};                  ///< 世界位置 -> 贴图 y 的仿射系数
+        glm::vec2 texelOffset{0.0f};                 ///< 上述仿射变换的常数项（纹素单位）
+        float texelWorldSize = 0.0f;                 ///< 一个纹素覆盖的世界尺寸（bias 全部按它换算）
+        float depthQuantScale = 1.0f;                ///< 世界深度 -> uint16 的缩放
+        float depthQuantOffset = 0.0f;               ///< 世界深度 -> uint16 的偏移
     };
 
-    // 在光源空间里把三角形光栅化成深度贴图（正交投影，直接取最小深度）。
+    // 在光源空间里把三角形光栅化成量化深度贴图（正交投影，取最小深度）。
     void RasterizeShadowMap(const std::vector<std::array<Vertex, 3>>& triangles, ShadowMap& shadowMap) const;
 
-    // 返回 0..1 的可见度：1 = 完全受光，0 = 完全在阴影里。用 3x3 PCF 柔化阴影边缘。
+    // 返回 0..1 的可见度：1 = 完全受光，0 = 完全在阴影里。
+    // nDotL 由调用方算好传入（它已经算过 dot(normal, lightDir)，避免重复计算）。
+    // 阴影本体（自阴影）走 1 tap 快速路径，其余用 8 tap 的旋转 Vogel 盘 PCF 得到平滑半影。
     float ComputeShadowFactor(const ShadowMap& shadowMap, const glm::vec3& worldPosition,
-        const glm::vec3& worldNormal) const;
+        const glm::vec3& worldNormal, float nDotL) const;
 
     std::vector<glm::u8vec4> colorBuffer; ///< 存储颜色缓冲区的向量，用于保存渲染结果。
     int width = 0;
@@ -68,4 +82,11 @@ private:
     std::vector<float> aaSamples;          // 亮度
     std::vector<glm::u8vec4> aaResult;     // 抗锯齿输出副本
     std::vector<ShadowMap> shadowMaps;     // 与 lights 一一对应（下标相同）
+
+    // 预旋转的 PCF 采样核：[rotation * PCF_TAP_COUNT + tap]，单位是纹素（半径已乘进去）。
+    // 每个像素按自己的纹素坐标挑一个角度，把 8 个采样点的 9 级量化打散成细抖动，
+    // 避免边缘出现等值线状的条带；用纹素坐标做哈希（而不是屏幕坐标）可以让抖动
+    // 图案跟着贴图走，相机移动时不会“爬”。
+    std::array<glm::vec2, PCF_ROTATION_COUNT * PCF_TAP_COUNT> shadowKernel{};
+    bool shadowKernelReady = false;
 };

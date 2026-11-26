@@ -1,12 +1,485 @@
 #include "Shader/ShaderPass.h"
-#include "Material/Material.h"
+
 #include <algorithm>
 #include <cmath>
-#include <glm/ext/matrix_transform.hpp>
-#include <glm/ext/matrix_clip_space.hpp>
+#include <cstring>
 #include <limits>
+
+#include <glm/ext/matrix_clip_space.hpp>
+#include <glm/ext/matrix_transform.hpp>
+
+#include "Material/Material.h"
 #include "Rasterizer/Rasterizer.h"
 
+
+namespace
+{
+// 阴影管线参数。全部以「纹素」为单位：贴图分辨率或拟合尺寸变化时不需要重新调参，
+
+
+// PCF 采样半径（纹素）。
+constexpr float SHADOW_PCF_RADIUS_TEXELS = 5.0f;
+
+// 自阴影快速路径的判定阈值（纹素）：如果片元在阴影贴图里对应的深度比采样点的深度大于这个阈值，就认为它在自阴影里。
+constexpr float SHADOW_SELF_SHADOW_TEXELS = 20.0f;
+
+// 法线偏移（normal offset）的基础量（纹素）：把采样点沿表面法线推出多远。
+// 掠射角越大，同一纹素覆盖的深度跨度越大，所以再乘一个 tan(入射角) 项；
+// 上限防止极掠射时偏移过大导致阴影脱离物体。
+constexpr float SHADOW_NORMAL_OFFSET_TEXELS = 1.0f;
+constexpr float SHADOW_NORMAL_OFFSET_SLOPE_TEXELS = 1.5f;
+constexpr float SHADOW_NORMAL_OFFSET_MAX_TEXELS = 8.0f;
+
+// 额外的深度偏移（纹素）。normal offset 已经补偿了斜率带来的深度跨度，
+// 这一项只用来吃掉「纹素中心采样 + 深度量化」的残余误差，所以很小。
+constexpr float SHADOW_DEPTH_BIAS_TEXELS = 0.6f;
+
+// 拟合区域在投射体投影之外再留出的余量（纹素）。必须 ≥ 2*采样核半径 + 1：
+//  - 投射体投影离贴图边界至少留下 2R 个纹素，那么「可能被阴影覆盖的接收者」离边界至少
+//    还有 R 个纹素，片元侧才能用「中心离边界不足 R 就直接受光」提前返回而不漏光；
+//  - 同时保证每个 tap 都落在贴图内，不需要逐 tap 判边界。
+constexpr int SHADOW_FIT_PADDING_TEXELS = 2 * static_cast<int>(SHADOW_PCF_RADIUS_TEXELS) + 4;
+
+// 深度量化：0xFFFF 保留给「空纹素」，真实深度的取值范围是 [0, 65534]。
+constexpr std::uint16_t SHADOW_EMPTY_DEPTH = 0xFFFF;
+constexpr float SHADOW_DEPTH_QUANT_MAX = 65534.0f;
+
+constexpr float kPi = 3.14159265358979323846f;
+constexpr float kGoldenAngle = 2.39996322972865332f; // 2*pi*(1-1/phi)，Vogel 盘的低差异角
+} // 命名空间
+
+void ShaderPass::GenerateShadowMaps(const std::vector<Light> &lights,
+                                    [[maybe_unused]] const std::vector<std::array<Vertex, 3>> &sceneTriangles,
+                                    const std::vector<std::array<Vertex, 3>> &casterTriangles)
+{
+    // 阴影贴图每帧重建
+    if (shadowMaps.size() != lights.size())
+    {
+        shadowMaps.assign(lights.size(), ShadowMap{});
+    }
+    else
+    {
+        for (ShadowMap& existingShadowMap : shadowMaps)
+        {
+            existingShadowMap.valid = false;
+        }
+    }
+
+    // 采样核只由常量决定，整个生命周期只建一次。
+    if (!shadowKernelReady)
+    {
+        for (int rotationIndex = 0; rotationIndex < PCF_ROTATION_COUNT; ++rotationIndex)
+        {
+            const float rotation = 2.0f * kPi * static_cast<float>(rotationIndex) /
+                                   static_cast<float>(PCF_ROTATION_COUNT);
+            const float rotationCos = std::cos(rotation);
+            const float rotationSin = std::sin(rotation);
+            for (int tap = 0; tap < PCF_TAP_COUNT; ++tap)
+            {
+                // Vogel 盘：半径按 sqrt 均匀分布，角度按黄金角递增，少数几个点就能比较均匀地
+                // 铺满圆盘（比规则网格更不容易产生轴向条带）。
+                const float angle = static_cast<float>(tap) * kGoldenAngle;
+                const float radius = SHADOW_PCF_RADIUS_TEXELS *
+                                     std::sqrt((static_cast<float>(tap) + 0.5f) /
+                                               static_cast<float>(PCF_TAP_COUNT));
+                const float offsetX = radius * std::cos(angle);
+                const float offsetY = radius * std::sin(angle);
+                shadowKernel[rotationIndex * PCF_TAP_COUNT + tap] =
+                    glm::vec2(offsetX * rotationCos - offsetY * rotationSin,
+                              offsetX * rotationSin + offsetY * rotationCos);
+            }
+        }
+        shadowKernelReady = true;
+    }
+
+    // 没有投射体就不需要阴影贴图（阴影贴图保持无效 = 所有片元全受光）。
+    if (casterTriangles.empty())
+    {
+        return;
+    }
+
+    // 1) 投射体的世界空间 AABB（竖直半高）+ 水平顶点质心。
+    //    质心在绕 Y 轴自转时会跟着几何体一起转动（水平位置的均值是旋转协变的），
+    //    所以「顶点到质心竖直轴的最大水平距离」是严格旋转不变量 —— 拟合区域的大小恒定，
+    //    只有中心的整数纹素平移（texel snapping）会变，这是消除阴影边缘「游动」的关键。
+    glm::vec3 boundsMin(std::numeric_limits<float>::max());
+    glm::vec3 boundsMax(std::numeric_limits<float>::lowest());
+    glm::dvec2 horizontalSum(0.0, 0.0);
+    std::size_t vertexCount = 0;
+    for (const std::array<Vertex, 3>& triangle : casterTriangles)
+    {
+        for (const Vertex& vertex : triangle)
+        {
+            const glm::vec3 position(vertex.getPosition());
+            boundsMin = glm::min(boundsMin, position);
+            boundsMax = glm::max(boundsMax, position);
+            horizontalSum.x += static_cast<double>(position.x);
+            horizontalSum.y += static_cast<double>(position.z);
+            ++vertexCount;
+        }
+    }
+    const float halfHeight = (boundsMax.y - boundsMin.y) * 0.5f;
+    const float centerY = (boundsMax.y + boundsMin.y) * 0.5f;
+    const float centroidX = static_cast<float>(horizontalSum.x / static_cast<double>(vertexCount));
+    const float centroidZ = static_cast<float>(horizontalSum.y / static_cast<double>(vertexCount));
+
+    // 2) 水平半径：所有顶点到「质心竖直轴」的最大水平距离（旋转不变量）。
+    float horizontalRadiusSquared = 0.0f;
+    for (const std::array<Vertex, 3>& triangle : casterTriangles)
+    {
+        for (const Vertex& vertex : triangle)
+        {
+            const glm::vec3 position(vertex.getPosition());
+            const float offsetX = position.x - centroidX;
+            const float offsetZ = position.z - centroidZ;
+            horizontalRadiusSquared =
+                std::max(horizontalRadiusSquared, offsetX * offsetX + offsetZ * offsetZ);
+        }
+    }
+    const float horizontalRadius = std::sqrt(horizontalRadiusSquared);
+    if (horizontalRadius <= 1e-6f && halfHeight <= 1e-6f)
+    {
+        return; // 退化成单点，投不出有面积的阴影。
+    }
+    const glm::vec3 fitCenter(centroidX, centerY, centroidZ);
+
+    for (std::size_t lightIndex = 0; lightIndex < lights.size(); ++lightIndex)
+    {
+        const Light& light = lights[lightIndex];
+        // 点光源 / 聚光灯的阴影需要 cube shadow map（6 张深度图），这里暂不实现。
+        if (light.getType() != LightType::Directional)
+        {
+            continue;
+        }
+
+        const glm::vec3 lightDirection = light.getDirection();
+        // getDirection() 会归一化；方向为零向量时归一化结果是 NaN，用长度比较把它挡掉
+        // （NaN 与任何数比较都为 false）。
+        if (!(glm::length(lightDirection) > 0.5f))
+        {
+            continue;
+        }
+
+        // 3) 光源空间的水平基：axisX 水平、axisY 与光线方向和 axisX 都垂直。
+        //    上方向和光线平行时换一个参考轴，避免叉乘退化。
+        const glm::vec3 worldUp =
+            (std::abs(glm::dot(lightDirection, glm::vec3(0.0f, 1.0f, 0.0f))) > 0.99f)
+                ? glm::vec3(0.0f, 0.0f, 1.0f)
+                : glm::vec3(0.0f, 1.0f, 0.0f);
+        const glm::vec3 axisX = glm::normalize(glm::cross(worldUp, lightDirection));
+        const glm::vec3 axisY = glm::cross(lightDirection, axisX); // 两个单位向量的叉乘，仍是单位向量
+
+        // 4) 投射体在光源空间两个轴上的投影半宽。
+        //    投射体被「半径 horizontalRadius 的圆柱 ∩ 竖直半高 halfHeight」包住。
+        //    圆柱（圆盘截面）沿任意单位方向 d 的投影半宽 = rh*sqrt(dx^2+dz^2) + hh*|dy|，
+        //    比用方柱（|dx|+|dz|）紧、更比外接球紧；而且两个分量都是旋转不变量。
+        const float extentX = horizontalRadius * std::sqrt(
+                                  axisX.x * axisX.x + axisX.z * axisX.z) + halfHeight * std::abs(axisX.y);
+        const float extentY = horizontalRadius * std::sqrt(
+                                  axisY.x * axisY.x + axisY.z * axisY.z) + halfHeight * std::abs(axisY.y);
+        const float halfExtent = std::max(extentX, extentY);
+        if (!(halfExtent > 1e-6f))
+        {
+            continue;
+        }
+
+        // 5) 正交区域：正方形、纹素各向同性，并在外侧留出 padding 个纹素的余量。
+        //    H = extent + padding * texel，而 texel = 2H / size，解出 H：
+        constexpr float sizeAsFloat = static_cast<float>(SHADOW_MAP_SIZE);
+        const float paddedHalfExtent = halfExtent /
+            (1.0f - 2.0f * static_cast<float>(SHADOW_FIT_PADDING_TEXELS) / sizeAsFloat);
+        const float texelWorldSize = 2.0f * paddedHalfExtent / sizeAsFloat;
+        const float centerX = glm::dot(axisX, fitCenter);
+        const float centerY = glm::dot(axisY, fitCenter);
+
+        // texel snapping：区域的最小角对齐到纹素整数倍。相机/物体微动时贴图映射不变，
+        // 只有跨过整数纹素边界时整体平移一个纹素（远小于一个屏幕像素）。
+        const float regionMinX = std::floor((centerX - paddedHalfExtent) / texelWorldSize) * texelWorldSize;
+        const float regionMinY = std::floor((centerY - paddedHalfExtent) / texelWorldSize) * texelWorldSize;
+
+        // 6) 深度范围：沿光线方向的世界距离。用投射体 AABB 的 8 个角点求，
+        //    dot 是线性的，AABB 角点给出的范围一定包含所有投射体，不需要再遍历三角形。
+        float depthMin = std::numeric_limits<float>::max();
+        float depthMax = std::numeric_limits<float>::lowest();
+        for (int corner = 0; corner < 8; ++corner)
+        {
+            const glm::vec3 cornerPosition((corner & 1) ? boundsMax.x : boundsMin.x,
+                                           (corner & 2) ? boundsMax.y : boundsMin.y,
+                                           (corner & 4) ? boundsMax.z : boundsMin.z);
+            const float cornerDepth = glm::dot(lightDirection, cornerPosition);
+            depthMin = std::min(depthMin, cornerDepth);
+            depthMax = std::max(depthMax, cornerDepth);
+        }
+        // 留一点余量：保证所有投射体深度都落在 [0, 65534] 里面，0xFFFF 只属于空纹素。
+        // 接收者落到范围外会被截断到 0 或 65535，这两个极端在「更近 = 受光、更远 = 可能被挡」
+        // 的比较语义下仍然正确，所以不需要让范围覆盖接收者（旧实现按整个场景 AABB 拟合，
+        // 结果纹素被地面拖到 12.7 mm）。
+        const float depthMargin = std::max(0.005f, 0.01f * (depthMax - depthMin));
+        depthMin -= depthMargin;
+        depthMax += depthMargin;
+        const float depthScale = SHADOW_DEPTH_QUANT_MAX / std::max(depthMax - depthMin, 1e-4f);
+
+        ShadowMap& shadowMap = shadowMaps[lightIndex];
+        shadowMap.valid = true;
+        shadowMap.size = SHADOW_MAP_SIZE;
+        shadowMap.lightDirection = lightDirection;
+        shadowMap.texelAxisX = axisX / texelWorldSize;
+        shadowMap.texelAxisY = axisY / texelWorldSize;
+        shadowMap.texelOffset = glm::vec2(-regionMinX / texelWorldSize, -regionMinY / texelWorldSize);
+        shadowMap.texelWorldSize = texelWorldSize;
+        shadowMap.depthQuantScale = depthScale;
+        shadowMap.depthQuantOffset = -depthMin * depthScale;
+
+
+        // 7) 清空深度贴图。片元侧的 PCF 采样核可能落在贴图任意位置（接收者遍布整个区域），
+        //    所以「只清光栅化脏矩形」是错的；这里用 0xFFFF 哨兵 + memset，2 MiB 的清零
+        //    实测远低于整个深度 pass 的预算，比按脏矩形/帧标记换来的复杂度划算得多。
+        const std::size_t texelCount = static_cast<std::size_t>(SHADOW_MAP_SIZE) * SHADOW_MAP_SIZE;
+        if (shadowMap.depth.size() != texelCount)
+        {
+            shadowMap.depth.assign(texelCount, SHADOW_EMPTY_DEPTH);
+        }
+        else
+        {
+            std::memset(shadowMap.depth.data(), 0xFF, texelCount * sizeof(std::uint16_t));
+        }
+
+        RasterizeShadowMap(casterTriangles, shadowMap);
+    }
+}
+
+void ShaderPass::RasterizeShadowMap(const std::vector<std::array<Vertex, 3>> &triangles, ShadowMap &shadowMap) const
+{
+    const int size = shadowMap.size;
+    if (size <= 0 || shadowMap.depth.empty())
+    {
+        return;
+    }
+
+    std::uint16_t* const depthBuffer = shadowMap.depth.data();
+    const glm::vec3& axisX = shadowMap.texelAxisX;
+    const glm::vec3& axisY = shadowMap.texelAxisY;
+    const glm::vec2& texelOffset = shadowMap.texelOffset;
+    const glm::vec3& lightDirection = shadowMap.lightDirection;
+    const float depthScale = shadowMap.depthQuantScale;
+    const float depthOffset = shadowMap.depthQuantOffset;
+    const int maxQuantized = static_cast<int>(SHADOW_EMPTY_DEPTH) - 1;
+
+    for (const std::array<Vertex, 3>& triangle : triangles)
+    {
+        // 顶点的贴图坐标（纹素单位）+ 沿光线方向的世界深度。正交投影下两者都是世界坐标的
+        // 仿射函数，所以三角形内部可以直接线性插值。
+        glm::vec2 positions[3];
+        float depths[3];
+        for (int i = 0; i < 3; ++i)
+        {
+            const glm::vec3 worldPosition(triangle[i].getPosition());
+            positions[i] = glm::vec2(glm::dot(axisX, worldPosition) + texelOffset.x,
+                                     glm::dot(axisY, worldPosition) + texelOffset.y);
+            depths[i] = glm::dot(lightDirection, worldPosition);
+        }
+
+        // 行范围钳制到贴图内（拟合区域已经包住投射体，这里只处理浮点误差和贴图边界）。
+        const int minY = std::max(0, static_cast<int>(std::floor(std::min({positions[0].y, positions[1].y, positions[2].y}))));
+        const int maxY = std::min(size - 1, static_cast<int>(std::ceil(std::max({positions[0].y, positions[1].y, positions[2].y}))));
+        if (minY > maxY)
+        {
+            continue;
+        }
+
+        // 有符号面积：退化判定 + 深度梯度的分母。
+        const float area = RasterizerUtils::EdgeFunction(positions[0], positions[1], positions[2]);
+        if (std::abs(area) < RasterizerUtils::EPSILON)
+        {
+            continue; // 退化（面积为零）的三角形投不出阴影。
+        }
+        const float inverseArea = 1.0f / area;
+
+        // 深度在贴图空间是仿射函数：depth(x,y) = d0 + gradX*(x-x0) + gradY*(y-y0)。
+        // 解 2x2 线性方程得到梯度，之后行内每个像素只需要一次加法。
+        const float edgeX1 = positions[1].x - positions[0].x;
+        const float edgeY1 = positions[1].y - positions[0].y;
+        const float edgeX2 = positions[2].x - positions[0].x;
+        const float edgeY2 = positions[2].y - positions[0].y;
+        const float depthDelta1 = depths[1] - depths[0];
+        const float depthDelta2 = depths[2] - depths[0];
+        const float depthGradX = (depthDelta1 * edgeY2 - depthDelta2 * edgeY1) * inverseArea;
+        const float depthGradY = (edgeX1 * depthDelta2 - edgeX2 * depthDelta1) * inverseArea;
+
+        // 顶点按贴图 y 轴排序：A 最上、C 最下。这样三角形在每一行上的截面（与扫描线的交集）
+        // 恰好夹在两条「活跃边」之间：上段是 A->B 与 A->C，下段是 B->C 与 A->C。
+        int sortedIndex[3] = {0, 1, 2};
+        if (positions[sortedIndex[1]].y < positions[sortedIndex[0]].y)
+        {
+            std::swap(sortedIndex[0], sortedIndex[1]);
+        }
+        if (positions[sortedIndex[2]].y < positions[sortedIndex[1]].y)
+        {
+            std::swap(sortedIndex[1], sortedIndex[2]);
+        }
+        if (positions[sortedIndex[1]].y < positions[sortedIndex[0]].y)
+        {
+            std::swap(sortedIndex[0], sortedIndex[1]);
+        }
+        const glm::vec2& vertexA = positions[sortedIndex[0]];
+        const glm::vec2& vertexB = positions[sortedIndex[1]];
+        const glm::vec2& vertexC = positions[sortedIndex[2]];
+        // 水平边没有斜率（不会被扫描线穿过），用 0 占位；它对应的段会因为没有行而跳过。
+        const float slopeAB = (vertexB.y != vertexA.y) ? (vertexB.x - vertexA.x) / (vertexB.y - vertexA.y) : 0.0f;
+        const float slopeAC = (vertexC.y != vertexA.y) ? (vertexC.x - vertexA.x) / (vertexC.y - vertexA.y) : 0.0f;
+        const float slopeBC = (vertexC.y != vertexB.y) ? (vertexC.x - vertexB.x) / (vertexC.y - vertexB.y) : 0.0f;
+
+        // 两段分别扫描：每行只需要算出两条活跃边的 x（一次加法），取 min/max 就是这一行的
+        // 覆盖率区间。像素中心在区间内就一定在三角形内（三角形是凸的，扫描线截面是线段），
+        // 所以这里不再需要逐像素的边函数测试 —— 这是 raster 从 6+ms 降下来的关键。
+        const int rowStart = std::max(minY, static_cast<int>(std::ceil(vertexA.y - 0.5f)));
+        const int rowMiddle = std::min(maxY, static_cast<int>(std::floor(vertexB.y - 0.5f)));
+        const int rowEnd = std::min(maxY, static_cast<int>(std::floor(vertexC.y - 0.5f)));
+        const int lowerStart = std::max(rowStart, rowMiddle + 1);
+
+        // 段的公共处理：edge1 / edge2 是两条活跃边，第一行 rowFirst 的 x 由直线方程算出，
+        // 之后逐行累加斜率；深度锚点（x = 0.5 处）同样逐行累加 gradY。
+        const auto rasterizeSpan = [&](const glm::vec2& edge1From, float slope1, const glm::vec2& edge2From,
+                                       float slope2, int rowFirst, int rowLast)
+        {
+            if (rowFirst > rowLast)
+            {
+                return;
+            }
+            const float firstScanlineY = static_cast<float>(rowFirst) + 0.5f;
+            float x1 = edge1From.x + (firstScanlineY - edge1From.y) * slope1;
+            float x2 = edge2From.x + (firstScanlineY - edge2From.y) * slope2;
+            float depthAtHalfX = depths[0] + depthGradX * (0.5f - positions[0].x) +
+                                 depthGradY * (firstScanlineY - positions[0].y);
+            for (int y = rowFirst; y <= rowLast; ++y)
+            {
+                // 两端各放宽 1e-4 个纹素，抵消共享边两侧的浮点差异，避免出现 1 像素的漏光针孔；
+                // 只放宽浮点误差量级，不会把阴影画胖。
+                const int rowMinX = std::max(0, static_cast<int>(std::ceil(std::min(x1, x2) - 0.5f - 1e-4f)));
+                const int rowMaxX = std::min(size - 1, static_cast<int>(std::floor(std::max(x1, x2) - 0.5f + 1e-4f)));
+                if (rowMinX <= rowMaxX)
+                {
+                    std::uint16_t* const row = depthBuffer + static_cast<std::size_t>(y) * static_cast<std::size_t>(size);
+                    float pixelDepth = depthAtHalfX + depthGradX * static_cast<float>(rowMinX);
+                    for (int x = rowMinX; x <= rowMaxX; ++x)
+                    {
+                        int quantized = static_cast<int>(pixelDepth * depthScale + depthOffset + 0.5f);
+                        quantized = std::clamp(quantized, 0, maxQuantized);
+                        if (quantized < static_cast<int>(row[x]))
+                        {
+                            row[x] = static_cast<std::uint16_t>(quantized);
+                        }
+                        pixelDepth += depthGradX;
+                    }
+                }
+                x1 += slope1;
+                x2 += slope2;
+                depthAtHalfX += depthGradY;
+            }
+        };
+
+        // 上段：A->B 与 A->C；下段：B->C 与 A->C（A->C 是贯穿整个三角形的那条边）。
+        rasterizeSpan(vertexA, slopeAB, vertexA, slopeAC, rowStart, rowMiddle);
+        rasterizeSpan(vertexB, slopeBC, vertexA, slopeAC, lowerStart, rowEnd);
+    }
+}
+
+float ShaderPass::ComputeShadowFactor(const ShadowMap &shadowMap, const glm::vec3 &worldPosition,
+                                      const glm::vec3 &worldNormal, float nDotL) const
+{
+    if (!shadowMap.valid || shadowMap.depth.empty())
+    {
+        return 1.0f;
+    }
+
+    constexpr float kernelRadius = SHADOW_PCF_RADIUS_TEXELS;
+    const float sizeAsFloat = static_cast<float>(shadowMap.size);
+    const float outerLimit = sizeAsFloat - kernelRadius;
+
+    // 1) 粗筛：先用「未偏移」的世界位置算纹素坐标。法线偏移最多把采样点移动
+    //    SHADOW_NORMAL_OFFSET_MAX_TEXELS 个纹素，把这个量算进边界里粗筛仍然保守。
+    //    紧拟合之后地面上大部分片元落在这条路径上：两次 dot + 四个比较就返回，
+    //    完全避开 sqrt / 除法 / 贴图采样 —— 这是查询固定开销的大头。
+    constexpr float coarseMargin = SHADOW_NORMAL_OFFSET_MAX_TEXELS + SHADOW_PCF_RADIUS_TEXELS;
+    const float coarseX = glm::dot(shadowMap.texelAxisX, worldPosition) + shadowMap.texelOffset.x;
+    const float coarseY = glm::dot(shadowMap.texelAxisY, worldPosition) + shadowMap.texelOffset.y;
+    if (coarseX < -coarseMargin || coarseY < -coarseMargin ||
+        coarseX >= sizeAsFloat + coarseMargin || coarseY >= sizeAsFloat + coarseMargin)
+    {
+        return 1.0f;
+    }
+
+    // 2) 法线偏移（normal offset）：把采样点沿表面法线推出一小段。
+    //    同一个纹素覆盖的表面在光线方向上有一段深度跨度，掠射角下这段跨度会变成
+    //    self-shadow acne；沿法线推出去正好补偿这段跨度，而且不像纯深度 bias 那样在
+    //    接触处（鞋底/脚踝）留下明显的 peter-panning。
+    const float slope = std::sqrt(std::max(0.0f, 1.0f - nDotL * nDotL));
+    const float slopeFactor = slope * (1.0f / std::max(nDotL, 0.05f)); // = tan(入射角)
+    const float normalOffset = std::min(
+        (SHADOW_NORMAL_OFFSET_TEXELS + SHADOW_NORMAL_OFFSET_SLOPE_TEXELS * slopeFactor) *
+            shadowMap.texelWorldSize,
+        SHADOW_NORMAL_OFFSET_MAX_TEXELS * shadowMap.texelWorldSize);
+    const glm::vec3 samplePosition = worldPosition + worldNormal * normalOffset;
+
+    // 3) 偏移后的贴图纹素坐标（再两次 dot）。
+    const float texelX = glm::dot(shadowMap.texelAxisX, samplePosition) + shadowMap.texelOffset.x;
+    const float texelY = glm::dot(shadowMap.texelAxisY, samplePosition) + shadowMap.texelOffset.y;
+
+    // 4) 精确的贴图内判定：拟合区域只包住投射体，投影体之外的点不可能被挡住。
+    //    边界再留一个采样核半径 —— 拟合时留的 padding 保证这一圈必然是空纹素，
+    //    于是这里提前返回不会漏光，同时让下面的每个 tap 都省掉边界判断。
+    if (texelX < kernelRadius || texelY < kernelRadius || texelX >= outerLimit || texelY >= outerLimit)
+    {
+        return 1.0f;
+    }
+
+    // 4) 片元深度（偏移后）量化成和贴图同一尺度：先转成整数，后续每个 tap 只做整数比较。
+    const float fragmentDepth =
+        glm::dot(shadowMap.lightDirection, samplePosition) - SHADOW_DEPTH_BIAS_TEXELS * shadowMap.texelWorldSize;
+    int fragmentQuantized =
+        static_cast<int>(fragmentDepth * shadowMap.depthQuantScale + shadowMap.depthQuantOffset + 0.5f);
+    fragmentQuantized = std::clamp(fragmentQuantized, 0, static_cast<int>(SHADOW_EMPTY_DEPTH));
+
+    // 5) 自阴影快速路径：先读中心纹素。若中心里存的遮挡物深度与片元自身深度只差几个
+    //    纹素，说明这个片元就在投射体自己的表面上（自阴影），此时遮挡距离只有几毫米、
+    //    半影不到一个屏幕像素，用一个 tap 的硬比较和 PCF 看不出差别，但能省掉 7 个 tap
+    //    和随之而来的 cache miss —— 屏幕里角色自身片元占满可能被查询片元的多数。
+    //    地面等「外阴影」的深度差是几十到几百个纹素，不会被误判进这条路径。
+    const int size = shadowMap.size;
+    const int centerX = static_cast<int>(texelX);
+    const int centerY = static_cast<int>(texelY);
+    const std::uint16_t* const depthBuffer = shadowMap.depth.data();
+    const int centerStoredDepth =
+        static_cast<int>(depthBuffer[static_cast<std::size_t>(centerY) * static_cast<std::size_t>(size) +
+                                    static_cast<std::size_t>(centerX)]);
+    const int selfShadowThreshold = static_cast<int>(
+        SHADOW_SELF_SHADOW_TEXELS * shadowMap.texelWorldSize * shadowMap.depthQuantScale + 0.5f);
+    if (centerStoredDepth != static_cast<int>(SHADOW_EMPTY_DEPTH) &&
+        std::abs(fragmentQuantized - centerStoredDepth) <= selfShadowThreshold)
+    {
+        return (fragmentQuantized <= centerStoredDepth) ? 1.0f : 0.0f;
+    }
+
+    // 6) PCF：按像素挑一个预旋转核（用纹素坐标哈希，图案跟着贴图走，相机移动时不爬），
+    //    对采样点做「片元深度 <= 遮挡物深度 = 受光」的硬比较并求平均。
+    //    中心已经钳在内圈，所以采样点一定落在 [0, size) 内，不需要逐 tap 判边界。
+    const std::uint32_t rotationIndex =
+        ((static_cast<std::uint32_t>(centerX) * 73856093u) ^
+         (static_cast<std::uint32_t>(centerY) * 19349663u)) &
+        (static_cast<std::uint32_t>(PCF_ROTATION_COUNT) - 1u);
+    const glm::vec2* const kernel = shadowKernel.data() + rotationIndex * PCF_TAP_COUNT;
+
+    int litSampleCount = 0;
+    for (int tap = 0; tap < PCF_TAP_COUNT; ++tap)
+    {
+        const int sampleX = static_cast<int>(texelX + kernel[tap].x);
+        const int sampleY = static_cast<int>(texelY + kernel[tap].y);
+        const int storedDepth =
+            static_cast<int>(depthBuffer[static_cast<std::size_t>(sampleY) * static_cast<std::size_t>(size) + sampleX]);
+        litSampleCount += (fragmentQuantized <= storedDepth) ? 1 : 0;
+    }
+    return static_cast<float>(litSampleCount) * (1.0f / static_cast<float>(PCF_TAP_COUNT));
+}
 
 void ShaderPass::HandleLight(const std::vector<std::pair<std::size_t, Fragment>> &fragments, const std::vector<Light> &lights, const glm::vec3 &cameraPosition, const WorldLightConfig &lightConfig)
 {
@@ -67,7 +540,8 @@ void ShaderPass::HandleLight(const std::vector<std::pair<std::size_t, Fragment>>
             float visibility = 1.0f;
             if (lightIndex < shadowMaps.size() && shadowMaps[lightIndex].valid)
             {
-                visibility = ComputeShadowFactor(shadowMaps[lightIndex], position, normal);
+                // nDotL 已经算过，直接传进去省一次 dot。
+                visibility = ComputeShadowFactor(shadowMaps[lightIndex], position, normal, nDotL);
             }
 
             // 漫反射（乘性叠加到基色上，避免加法饱和成纯白）。
@@ -236,268 +710,3 @@ void ShaderPass::SetFXAAParameters(int width, int height, int dirtyMinX, int dir
     this->dirtyMaxY = dirtyMaxY;
     colorBuffer.assign(pixelCount, glm::u8vec4(0, 0, 0, 255));
 }
-
-namespace
-{
-// 光源位于场景包围球外侧多远：正交投影的 near 平面必须为正，
-// 取 2*半径 + 余量可以保证整个场景都在光源前方。
-constexpr float SHADOW_LIGHT_DISTANCE_MARGIN = 1.0f;
-// 正交投影在光源空间的 x/y 方向各留一点余量，避免顶点恰好落在边界上。
-constexpr float SHADOW_ORTHO_PADDING = 0.5f;
-// 深度方向的余量（加到 near/far 上）。
-constexpr float SHADOW_DEPTH_PADDING = 1.0f;
-// 法线越掠射，同一个纹素内表面的深度跨度越大，需要更大的偏移来避免 acne。
-constexpr float SHADOW_BIAS_SLOPE_SCALE = 1.5f;
-// 偏移上限（世界单位），避免极端掠射角下偏移过大导致阴影“脱离”物体。
-constexpr float SHADOW_BIAS_MAX_WORLD = 0.08f;
-} // 命名空间
-
-void ShaderPass::GenerateShadowMaps(const std::vector<Light> &lights,
-                                    const std::vector<std::array<Vertex, 3>> &sceneTriangles,
-                                    const std::vector<std::array<Vertex, 3>> &casterTriangles)
-{
-    this->SHADOW_MAP_SIZE = std::max(SHADOW_MAP_SIZE, std::max(width, height));
-    // 每帧都从零重建：场景（角色在旋转）和光源都可能变化，不能跨帧累积。
-    // 复用已有的 ShadowMap 对象（保留 depth 的容量），避免每帧重新分配
-    // SHADOW_MAP_SIZE^2 张深度图（2048 时是 16 MiB）。
-    if (shadowMaps.size() != lights.size())
-    {
-        shadowMaps.assign(lights.size(), ShadowMap{});
-    }
-    else
-    {
-        for (ShadowMap& existingShadowMap : shadowMaps)
-        {
-            existingShadowMap.valid = false;
-        }
-    }
-    if (sceneTriangles.empty())
-    {
-        return;
-    }
-
-    // 1) 场景的世界空间 AABB：方向光的正交投影按它拟合，保证所有可能投影/
-    //    接收阴影的几何都落在阴影贴图范围内（AABB 是凸的，所有顶点在内部
-    //    就意味着所有三角形都在内部，阴影光栅化阶段不需要再裁剪）。
-    glm::vec3 boundsMin(std::numeric_limits<float>::max());
-    glm::vec3 boundsMax(std::numeric_limits<float>::lowest());
-    for (const std::array<Vertex, 3>& triangle : sceneTriangles)
-    {
-        for (const Vertex& vertex : triangle)
-        {
-            const glm::vec3 position(vertex.getPosition());
-            boundsMin = glm::min(boundsMin, position);
-            boundsMax = glm::max(boundsMax, position);
-        }
-    }
-
-    const glm::vec3 sceneCenter = (boundsMin + boundsMax) * 0.5f;
-    const float sceneRadius = glm::length(boundsMax - boundsMin) * 0.5f;
-    if (sceneRadius <= 1e-6f)
-    {
-        return;
-    }
-
-    for (std::size_t lightIndex = 0; lightIndex < lights.size(); ++lightIndex)
-    {
-        const Light& light = lights[lightIndex];
-        // 点光源 / 聚光灯的阴影需要 cube shadow map（6 张深度图），这里暂不实现。
-        if (light.getType() != LightType::Directional)
-        {
-            continue;
-        }
-
-        glm::vec3 lightDirection = light.getDirection();
-
-        // 2) 光源相机：从场景外沿光线方向“倒推”一个位置，看向场景中心。
-        //    光线的上方向不能和光线方向平行，否则 lookAt 会退化。
-        const glm::vec3 worldUp =
-            (std::abs(glm::dot(lightDirection, glm::vec3(0.0f, 1.0f, 0.0f))) > 0.99f)
-                ? glm::vec3(0.0f, 0.0f, 1.0f)
-                : glm::vec3(0.0f, 1.0f, 0.0f);
-        const float lightDistance = 2.0f * sceneRadius + SHADOW_LIGHT_DISTANCE_MARGIN;
-        const glm::vec3 lightPosition = sceneCenter - lightDirection * lightDistance;
-        const glm::mat4 lightView = glm::lookAt(lightPosition, sceneCenter, worldUp);
-
-        // 3) 把 AABB 的 8 个角变换到光源视空间，求正交投影的左右上下和深度范围。
-        glm::vec3 viewMin(std::numeric_limits<float>::max());
-        glm::vec3 viewMax(std::numeric_limits<float>::lowest());
-        for (int corner = 0; corner < 8; ++corner)
-        {
-            const glm::vec3 cornerPosition(
-                (corner & 1) ? boundsMax.x : boundsMin.x,
-                (corner & 2) ? boundsMax.y : boundsMin.y,
-                (corner & 4) ? boundsMax.z : boundsMin.z);
-            const glm::vec4 viewPosition = lightView * glm::vec4(cornerPosition, 1.0f);
-            viewMin = glm::min(viewMin, glm::vec3(viewPosition));
-            viewMax = glm::max(viewMax, glm::vec3(viewPosition));
-        }
-        // glm::lookAt 的视空间朝 -Z 看，所以点在视空间的 z 是负的，距离 = -z。
-        const float nearPlane = std::max(0.01f, -viewMax.z - SHADOW_DEPTH_PADDING);
-        const float farPlane = -viewMin.z + SHADOW_DEPTH_PADDING;
-        const glm::mat4 lightOrtho = glm::ortho(
-            viewMin.x - SHADOW_ORTHO_PADDING, viewMax.x + SHADOW_ORTHO_PADDING,
-            viewMin.y - SHADOW_ORTHO_PADDING, viewMax.y + SHADOW_ORTHO_PADDING,
-            nearPlane, farPlane);
-
-        ShadowMap& shadowMap = shadowMaps[lightIndex];
-        shadowMap.valid = true;
-        shadowMap.size = SHADOW_MAP_SIZE;
-        shadowMap.lightSpaceMatrix = lightOrtho * lightView;
-        shadowMap.lightDirection = lightDirection;
-        shadowMap.texelWorldSize =
-            (std::max(viewMax.x - viewMin.x, viewMax.y - viewMin.y) + 2.0f * SHADOW_ORTHO_PADDING) /
-            static_cast<float>(SHADOW_MAP_SIZE);
-        shadowMap.depth.assign(static_cast<std::size_t>(SHADOW_MAP_SIZE) * SHADOW_MAP_SIZE,
-                               std::numeric_limits<float>::max());
-
-        if (!casterTriangles.empty())
-        {
-            RasterizeShadowMap(casterTriangles, shadowMap);
-        }
-    }
-}
-
-void ShaderPass::RasterizeShadowMap(const std::vector<std::array<Vertex, 3>> &triangles, ShadowMap &shadowMap) const
-{
-    const int size = shadowMap.size;
-    const float halfSize = static_cast<float>(size) * 0.5f;
-    const constexpr float texelDepthEpsilon = 1e-9f;
-
-    for (const auto& triangle : triangles)
-    {
-        // 屏幕空间坐标 (x, y) 与沿光线方向的线性深度。
-        std::array<glm::vec2, 3> screenPositions;
-        std::array<float, 3> depths;
-        bool hasPositiveW = true;
-
-        for (int i = 0; i < 3; ++i)
-        {
-            const glm::vec4 worldPosition = triangle[i].getPosition();
-            const glm::vec4 clipPosition = shadowMap.lightSpaceMatrix * worldPosition;
-            const glm::vec3 ndc = glm::vec3(clipPosition);  //正交不需要透视除法
-
-            // 视口变换：NDC [-1, 1] -> [0, size)。行方向与主光栅化器一致（+Y 朝上，行向下）。
-            screenPositions[i] = glm::vec2(
-                (ndc.x + 1.0f) * halfSize,
-                (1.0f - ndc.y) * halfSize);
-            // 正交投影下沿光线方向的深度与屏幕坐标都是世界位置的仿射函数，
-            // 因此屏幕空间线性插值就是精确的深度。
-            depths[i] = glm::dot(glm::vec3(worldPosition), shadowMap.lightDirection);
-        }
-        if (!hasPositiveW)
-        {
-            continue;
-        }
-
-        // 包围盒钳制到阴影贴图范围内。AABB 拟合保证所有顶点都在贴图内，
-        // 这里只是对浮点误差做防御。
-        const int minX = std::max(0, static_cast<int>(std::floor(std::min({ screenPositions[0].x, screenPositions[1].x, screenPositions[2].x }))));
-        const int maxX = std::min(size - 1, static_cast<int>(std::ceil(std::max({ screenPositions[0].x, screenPositions[1].x, screenPositions[2].x }))));
-        const int minY = std::max(0, static_cast<int>(std::floor(std::min({ screenPositions[0].y, screenPositions[1].y, screenPositions[2].y }))));
-        const int maxY = std::min(size - 1, static_cast<int>(std::ceil(std::max({ screenPositions[0].y, screenPositions[1].y, screenPositions[2].y }))));
-        if (minX > maxX || minY > maxY)
-        {
-            continue;
-        }
-
-        const float area = RasterizerUtils::EdgeFunction(screenPositions[0], screenPositions[1], screenPositions[2]);
-        if (std::abs(area) < RasterizerUtils::EPSILON)
-        {
-            continue; // 退化（面积为零）的三角形。
-        }
-        const float invArea = 1.0f / area;
-
-        for (int y = minY; y <= maxY; ++y)
-        {
-            for (int x = minX; x <= maxX; ++x)
-            {
-                // 在像素中心采样，而不是在像素角上。
-                const glm::vec2 sample(static_cast<float>(x) + 0.5f, static_cast<float>(y) + 0.5f);
-
-                const float w0 = RasterizerUtils::EdgeFunction(screenPositions[1], screenPositions[2], sample) * invArea;
-                const float w1 = RasterizerUtils::EdgeFunction(screenPositions[2], screenPositions[0], sample) * invArea;
-                const float w2 = RasterizerUtils::EdgeFunction(screenPositions[0], screenPositions[1], sample) * invArea;
-
-                // 容差让恰好落在边上的像素归属于三角形。
-                if (w0 < -RasterizerUtils::EPSILON || w1 < -RasterizerUtils::EPSILON || w2 < -RasterizerUtils::EPSILON)
-                {
-                    continue;
-                }
-
-                const float pixelDepth = w0 * depths[0] + w1 * depths[1] + w2 * depths[2];
-                const std::size_t index =
-                    static_cast<std::size_t>(y) * static_cast<std::size_t>(size) + static_cast<std::size_t>(x);
-                // 平行光方向上的深度：越小越靠近光源。
-                if (pixelDepth < shadowMap.depth[index] - texelDepthEpsilon)
-                {
-                    shadowMap.depth[index] = pixelDepth;
-                }
-            }
-        }
-    }
-}
-
-float ShaderPass::ComputeShadowFactor(const ShadowMap &shadowMap, const glm::vec3 &worldPosition, const glm::vec3 &worldNormal) const
-{
-    if (!shadowMap.valid || shadowMap.depth.empty())
-    {
-        return 1.0f;
-    }
-
-    // 世界位置 -> 光源裁剪空间 -> 阴影贴图 UV。
-    const glm::vec4 clipPosition = shadowMap.lightSpaceMatrix * glm::vec4(worldPosition, 1.0f);
-    if (clipPosition.w <= 1e-6f)
-    {
-        return 1.0f;
-    }
-    const glm::vec3 ndc = glm::vec3(clipPosition) / clipPosition.w;
-    const glm::vec2 uv(ndc.x * 0.5f + 0.5f, 0.5f - ndc.y * 0.5f);
-    // 场景 AABB 外的片元（理论上不存在）按受光处理。
-    if (uv.x < 0.0f || uv.x >= 1.0f || uv.y < 0.0f || uv.y >= 1.0f)
-    {
-        return 1.0f;
-    }
-
-    // 深度偏移：正交投影下一颗纹素覆盖的世界尺寸 × 倾斜因子。
-    // 表面越接近与光线平行（nDotL 越小），同一纹素内深度的跨度越大，需要更大的偏移。
-    const glm::vec3 lightToSurface = -shadowMap.lightDirection;
-    const float nDotL = std::max(glm::dot(worldNormal, lightToSurface), 0.0f);
-    const float slope = std::sqrt(std::max(0.0f, 1.0f - nDotL * nDotL));
-    const float slopeFactor = slope / std::max(nDotL, 0.2f);
-    const float bias = std::min(shadowMap.texelWorldSize * (1.0f + SHADOW_BIAS_SLOPE_SCALE * slopeFactor),
-                                SHADOW_BIAS_MAX_WORLD);
-
-    // 片元沿光线方向的深度（偏移后）。阴影贴图里存的是遮挡物中离光源最近的那个深度，
-    // 片元深度更小才说明它比遮挡物更靠近光源，即受光。
-    const float fragmentDepth = glm::dot(worldPosition, shadowMap.lightDirection) - bias;
-
-    // 3x3 PCF：在相邻纹素上重复比较，统计受光样本比例，柔和阴影边缘。
-    const int size = shadowMap.size;
-    const float invSize = 1.0f / static_cast<float>(size);
-    int litSampleCount = 0;
-    for (int offsetY = -1; offsetY <= 1; ++offsetY)
-    {
-        for (int offsetX = -1; offsetX <= 1; ++offsetX)
-        {
-            const float sampleU = uv.x + static_cast<float>(offsetX) * invSize;
-            const float sampleV = uv.y + static_cast<float>(offsetY) * invSize;
-            if (sampleU < 0.0f || sampleU >= 1.0f || sampleV < 0.0f || sampleV >= 1.0f)
-            {
-                ++litSampleCount; // 贴图边界外没有遮挡物，按受光处理。
-                continue;
-            }
-            const int pixelX = std::min(size - 1, static_cast<int>(sampleU * static_cast<float>(size)));
-            const int pixelY = std::min(size - 1, static_cast<int>(sampleV * static_cast<float>(size)));
-            const float storedDepth =
-                shadowMap.depth[static_cast<std::size_t>(pixelY) * static_cast<std::size_t>(size) +
-                                static_cast<std::size_t>(pixelX)];
-            if (fragmentDepth <= storedDepth)
-            {
-                ++litSampleCount;
-            }
-        }
-    }
-    return static_cast<float>(litSampleCount) / 9.0f;
-}
-

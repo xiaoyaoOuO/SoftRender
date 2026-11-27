@@ -41,10 +41,7 @@ public:
     const Texture2D* GetDiffuseTexture() const { return diffuseTexture.get(); }
     bool HasDiffuseTexture() const;
 
-    // 漫反射基色 albedo：无贴图时就是传入的顶点色（Kd tint，保持旧管线的行为）；
-    // 有贴图时是 顶点色 × 贴图采样（逐通道相乘）；贴图无效时退化为顶点色。
-    // uvLod 是三线性采样的 mip 级别（由光栅化阶段按屏幕空间 UV 导数算出），
-    // 0 表示全分辨率；贴图内部会自行 clamp 到有效范围。
+    // 漫反射基色 albedo
     glm::vec3 ComputeAlbedo(const glm::vec3& vertexColor, const glm::vec2& uv, float uvLod = 0.0f) const;
 
     // Kd -> 顶点色，量级是 [0, 1]。

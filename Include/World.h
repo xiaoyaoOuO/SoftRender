@@ -24,6 +24,9 @@ public:
     bool ShouldClose() const;
     void Tick(float deltaTime);
 
+    // 准备三角形数据
+    void PrepareTriangles(std::array<ClipVertex, 3ULL>& inputTriangle, std::array<ClipVertex, 9ULL>& clippedPolygon);
+
     /// --time <seconds>：让动画从指定时刻开始（必须在 Initialize 之前调用）。
     void SetStartTime(float seconds);
 

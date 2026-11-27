@@ -55,7 +55,7 @@ public:
     void Resize(int width, int height);
 
     // 用单一颜色填充颜色缓冲，并重置深度缓冲。
-    void Clear(const Color& color);
+    void Clear();
 
     // 光栅化 NDC 空间中的三角形：position.xyz 应位于 [-1, 1]^3 内，
     // color 为需要插值的逐顶点颜色。
@@ -71,7 +71,6 @@ public:
     /// @brief 将三角形的屏幕空间重心坐标转换为世界空间位置。
     /// @param triangle 三角形的三个顶点，包含世界空间位置。
     /// @param ScreenSpaceweights 屏幕空间的重心坐标。
-    /// @param inv_w 透视除法的倒数，用于从 NDC 空间恢复到世界空间。
     /// @return 
     glm::vec4 GetVertexWorldPosition(const std::array<VertexOut, 3>& triangle, const std::array<float,3>& ScreenSpaceweights) const;
 

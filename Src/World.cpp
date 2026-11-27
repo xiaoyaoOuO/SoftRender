@@ -242,15 +242,32 @@ void World::Tick(float deltaTime)
             glm::vec3(0.0f, WorldConfig::ROTATION_SPEED_DEGREES * elapsedTime, 0.0f));
     }
 
-    // 视图投影变换：世界空间 -> 裁剪空间。
-    const glm::mat4 viewProjectionMatrix = camera.getProjectionMatrix() * camera.getViewMatrix();
-
     // 刷新世界空间三角形缓存：worldTriangles、shadowCasterTriangles、ndcTriangles。
     RefreshWorldTriangles();
 
     std::array<ClipVertex, 3> inputTriangle;
     std::array<ClipVertex, kMaxClipPolygonVertices> clippedPolygon;
 
+    PrepareTriangles(inputTriangle, clippedPolygon);
+
+    // 阴影贴图必须在光照之前生成：光照阶段用它在光源空间做深度比较。
+    shaderPass.GenerateShadowMaps(lights, worldTriangles, shadowCasterTriangles);
+
+    rasterizer.Clear();
+    rasterizer.Rasterize(ndcTriangles);
+    shaderPass.SetFXAAParameters(rasterizer.GetWidth(), rasterizer.GetHeight(),
+        rasterizer.dirtyMinX, rasterizer.dirtyMaxX, rasterizer.dirtyMinY, rasterizer.dirtyMaxY);
+
+    // 对各片元执行 Blinn-Phong 光照（平行光带 shadow map）并写回颜色缓冲。
+    shaderPass.HandleLight(rasterizer.GetFragments(), lights, camera.GetPosition(), lightConfig);
+
+    screen.Present(shaderPass.GetColorBuffer());
+}
+
+void World::PrepareTriangles(std::array<ClipVertex, 3ULL>& inputTriangle, std::array<ClipVertex, 9ULL>& clippedPolygon)
+{
+    // 视图投影变换：世界空间 -> 裁剪空间。
+    const glm::mat4 viewProjectionMatrix = camera.getProjectionMatrix() * camera.getViewMatrix();
     for (auto& object : objects)
     {
         const std::vector<std::array<Vertex, 3>> objectTriangles = object->getVertices();
@@ -307,19 +324,6 @@ void World::Tick(float deltaTime)
             }
         }
     }
-
-    // 阴影贴图必须在光照之前生成：光照阶段用它在光源空间做深度比较。
-    shaderPass.GenerateShadowMaps(lights, worldTriangles, shadowCasterTriangles);
-
-    rasterizer.Clear(WorldConfig::BACKGROUND_COLOR);
-    rasterizer.Rasterize(ndcTriangles);
-    shaderPass.SetFXAAParameters(rasterizer.GetWidth(), rasterizer.GetHeight(),
-        rasterizer.dirtyMinX, rasterizer.dirtyMaxX, rasterizer.dirtyMinY, rasterizer.dirtyMaxY);
-
-    // 对各片元执行 Blinn-Phong 光照（平行光带 shadow map）并写回颜色缓冲。
-    shaderPass.HandleLight(rasterizer.GetFragments(), lights, camera.GetPosition(), lightConfig);
-
-    screen.Present(shaderPass.GetColorBuffer());
 }
 
 void World::BuildScene()

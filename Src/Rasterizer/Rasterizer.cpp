@@ -43,7 +43,7 @@ void Rasterizer::ResetDirtyBounds()
     dirtyMaxY = -1;
 }
 
-void Rasterizer::Clear(const Color& color)
+void Rasterizer::Clear()
 {
     const std::size_t pixelCount = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
     if (depthBuffer.size() != pixelCount)

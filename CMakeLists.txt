@@ -32,12 +32,20 @@ add_executable(SoftRender
     Src/Screen/Screen.cpp
     Src/Texture/Texture.cpp
     Src/Utility/ObjLoader.cpp
+    Src/Utility/PthreadPool.cpp
     Src/Utility/StbImageImpl.cpp
     Src/Vertex/Vertex.cpp
     Src/Shader/ShaderPass.cpp
 )
 
 target_include_directories(SoftRender PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Include")
+
+set(THREADS_PREFER_PTHREAD_FLAG TRUE)
+find_package(Threads REQUIRED)
+if(NOT CMAKE_USE_PTHREADS_INIT)
+    message(FATAL_ERROR "SoftRender requires a pthread toolchain (use MSYS2 MinGW64 on Windows).")
+endif()
+target_link_libraries(SoftRender PRIVATE Threads::Threads)
 
 # vendored 第三方头：用 SYSTEM 引入，让 stb_image.h 自身的警告不进入 -Wall -Wextra
 # 的项目警告里。该目录只含 stb 头文件，不会像 MSYS2 前缀 include 那样干扰

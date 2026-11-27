@@ -11,6 +11,11 @@ Object::~Object()
 {
 }
 
+void Object::GetWorldTriangles(std::vector<std::array<Vertex, 3>>& triangles, PthreadPool*) const
+{
+    triangles = getVertices();
+}
+
 const Texture2D* Object::GetTriangleDiffuseTexture(std::size_t triangleIndex) const
 {
     // 默认实现（基类虚函数）返回 nullptr，因此无材质的物体走顶点色路径。

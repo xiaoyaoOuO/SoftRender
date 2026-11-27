@@ -1,10 +1,12 @@
 #include <cerrno>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
 #include <string>
+#include <string_view>
 
 #include "Utility/ObjLoader.h"
 #include "World.h"
@@ -22,6 +24,7 @@ void PrintUsage(const char* executable)
         << "Options:\n"
         << "  --width <pixels>     Framebuffer width  (default: 1280)\n"
         << "  --height <pixels>    Framebuffer height (default: 720)\n"
+        << "  --threads <count>    CPU worker count (default: auto; 1 runs on the main thread)\n"
         << "  --headless           Use SDL's dummy video driver (no window)\n"
         << "  --snapshot <file>    Render the first frame to a binary PPM file, then exit\n"
         << "  --benchmark <frames> Render N frames headless, print average ms/frame, then exit\n"
@@ -75,6 +78,7 @@ int main(int argc, char** argv)
     // 渲染管线调试开关（见 --help）
     bool benchmarkRequested = false;
     int benchmarkFrames = 0;
+    unsigned threadCount = 0;
 
     // --time：动画起始时刻（秒），用于确定性快照。
     float startTime = 0.0f;
@@ -91,6 +95,16 @@ int main(int argc, char** argv)
         else if (argument == "--height" && i + 1 < argc)
         {
             config.height = std::atoi(argv[++i]);
+        }
+        else if (argument == "--threads" && i + 1 < argc)
+        {
+            const std::string_view value = argv[++i];
+            const auto parsed = std::from_chars(value.data(), value.data() + value.size(), threadCount);
+            if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() || threadCount == 0)
+            {
+                std::cerr << "Invalid thread count: '" << value << "' (expected a positive integer)\n";
+                return 1;
+            }
         }
         else if (argument == "--headless")
         {
@@ -165,7 +179,7 @@ int main(int argc, char** argv)
         world.SetStartTime(startTime);
     }
 
-    if (!world.Initialize(config))
+    if (!world.Initialize(config, threadCount))
     {
         std::cerr << "Failed to initialize SoftRender.\n";
         return 1;

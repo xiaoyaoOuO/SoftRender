@@ -6,7 +6,7 @@
 #include "Rasterizer/Rasterizer.h"
 #include "Screen/Screen.h"
 #include "Shader/ShaderPass.h"
-#include "Utility/Clipper.h"
+#include "Utility/PthreadPool.h"
 #include <memory>
 #include <string>
 #include <vector>
@@ -19,13 +19,10 @@ public:
     World();
     ~World();
 
-    bool Initialize(const ScreenConfig& config);
+    bool Initialize(const ScreenConfig& config, unsigned threadCount = 0);
     void Run();
     bool ShouldClose() const;
     void Tick(float deltaTime);
-
-    // 准备三角形数据
-    void PrepareTriangles(std::array<ClipVertex, 3ULL>& inputTriangle, std::array<ClipVertex, 9ULL>& clippedPolygon);
 
     /// --time <seconds>：让动画从指定时刻开始（必须在 Initialize 之前调用）。
     void SetStartTime(float seconds);
@@ -43,7 +40,7 @@ private:
     // 把当前帧率/帧时间拼进窗口标题（如 "SoftRender | FPS 59.9  16.7 ms"）。
     std::string FormatWindowTitle() const;
 
-    void RefreshWorldTriangles();
+    void PrepareTriangles();
 
     std::vector<std::shared_ptr<Object>> objects;
 
@@ -76,10 +73,11 @@ private:
     float displayFrameMilliseconds = 0.0f; // 最近一个完整窗口的平均帧时间（毫秒）。
 
 private:
-    // 世界空间三角形：既送给阴影贴图的光源深度通道，也用于主相机光栅化。
-    std::vector<std::array<Vertex, 3>> worldTriangles;
+    std::vector<std::array<Vertex, 3>> objectTriangles;
     // 只包含阴影投射者的三角形（地面这类纯接收者不参与深度通道）。
     std::vector<std::array<Vertex, 3>> shadowCasterTriangles;
     // 完全位于视锥内的三角形（已做透视除法），交给主光栅化器。
     std::vector<std::array<VertexOut, 3>> ndcTriangles;
+    std::vector<std::vector<std::array<VertexOut, 3>>> clippedBatches;
+    PthreadPool workers;
 };

@@ -30,6 +30,7 @@ public:
     glm::vec3 GetLocalBoundsSize() const { return mesh.GetBoundsSize(); }
 
     std::vector<std::array<Vertex, 3>> getVertices() const override;
+    void GetWorldTriangles(std::vector<std::array<Vertex, 3>>& triangles, PthreadPool* workers) const override;
 
     // 面级材质：用 ObjMesh::triangleMaterialIndices 查材质表。
     const Material* GetTriangleMaterial(std::size_t triangleIndex) const override;

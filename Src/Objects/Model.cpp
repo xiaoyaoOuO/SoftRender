@@ -1,4 +1,5 @@
 #include "Objects/Model.h"
+#include "Utility/PthreadPool.h"
 
 #include <cstdint>
 #include <glm/gtc/matrix_transform.hpp>
@@ -30,9 +31,16 @@ bool Model::Load(const std::string& objPath, std::string* error)
 std::vector<std::array<Vertex, 3>> Model::getVertices() const
 {
     std::vector<std::array<Vertex, 3>> vertices;
+    GetWorldTriangles(vertices, nullptr);
+    return vertices;
+}
+
+void Model::GetWorldTriangles(std::vector<std::array<Vertex, 3>>& vertices, PthreadPool* workers) const
+{
     if (!loaded)
     {
-        return vertices;
+        vertices.clear();
+        return;
     }
 
     // 模型矩阵：平移 -> 旋转（X、Y、Z）-> 缩放。与 Triangle 保持一致，
@@ -48,22 +56,29 @@ std::vector<std::array<Vertex, 3>> Model::getVertices() const
     // 不必让每个顶点都去求一次 mat4 的逆转置。
     const glm::mat3 normalMatrix = glm::mat3(glm::transpose(glm::inverse(modelMatrix)));
 
-    vertices.reserve(mesh.triangles.size());
-    for (const std::array<Vertex, 3>& triangle : mesh.triangles)
-    {
-        std::array<Vertex, 3> transformedTriangle;
-        for (int i = 0; i < 3; ++i)
+    vertices.resize(mesh.triangles.size());
+    const auto transform = [&](std::size_t begin, std::size_t end) {
+        for (std::size_t triangleIndex = begin; triangleIndex < end; ++triangleIndex)
         {
-            const Vertex& vertex = triangle[i];
-            // 位置进世界空间；法线用逆转置变换（非均匀缩放时仍然垂直于表面），
-            // 语义与 Vertex::operator* 完全一致，只是把法线矩阵提到了循环外。
-            const glm::vec4 worldPosition = modelMatrix * vertex.getPosition();
-            const glm::vec3 worldNormal = glm::normalize(normalMatrix * vertex.getNormal());
-            transformedTriangle[i] = Vertex(worldPosition, worldNormal, vertex.getUv(), vertex.getColor());
+            const auto& triangle = mesh.triangles[triangleIndex];
+            auto& transformed = vertices[triangleIndex];
+            for (int i = 0; i < 3; ++i)
+            {
+                const Vertex& vertex = triangle[i];
+                const glm::vec4 worldPosition = modelMatrix * vertex.getPosition();
+                const glm::vec3 worldNormal = glm::normalize(normalMatrix * vertex.getNormal());
+                transformed[i] = Vertex(worldPosition, worldNormal, vertex.getUv(), vertex.getColor());
+            }
         }
-        vertices.push_back(transformedTriangle);
+    };
+    if (workers != nullptr)
+    {
+        workers->RunRanges(vertices.size(), 256, transform);
     }
-    return vertices;
+    else
+    {
+        transform(0, vertices.size());
+    }
 }
 
 const Material* Model::GetTriangleMaterial(std::size_t triangleIndex) const

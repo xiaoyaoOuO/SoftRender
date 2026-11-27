@@ -13,8 +13,10 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdio>
+#include <cstring>
 #include <iostream>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace WorldConfig
@@ -113,12 +115,25 @@ World::~World()
 {
 }
 
-bool World::Initialize(const ScreenConfig& config)
+bool World::Initialize(const ScreenConfig& config, unsigned threadCount)
 {
     if (!screen.Initialize(config))
     {
         return false;
     }
+
+    constexpr unsigned defaultThreadLimit = 12;
+    const unsigned defaultThreadCount = std::clamp(std::thread::hardware_concurrency(), 1u, defaultThreadLimit);
+    const int threadError = workers.Start(threadCount == 0 ? defaultThreadCount : threadCount);
+    if (threadError != 0)
+    {
+        std::cerr << "World: failed to start pthread workers: " << std::strerror(threadError) << "\n";
+        if (threadCount != 0)
+        {
+            return false;
+        }
+    }
+    std::cout << "World: CPU render threads: " << std::max<std::size_t>(1, workers.GetWorkerCount()) << "\n";
 
     rasterizer.Resize(screen.GetWidth(), screen.GetHeight());
 
@@ -211,13 +226,6 @@ std::string World::FormatWindowTitle() const
     return baseWindowTitle + " | " + statistics;
 }
 
-void World::RefreshWorldTriangles()
-{
-    worldTriangles.clear();
-    shadowCasterTriangles.clear();
-    ndcTriangles.clear();
-}
-
 void World::Tick(float deltaTime)
 {
     screen.PollEvents();
@@ -242,86 +250,101 @@ void World::Tick(float deltaTime)
             glm::vec3(0.0f, WorldConfig::ROTATION_SPEED_DEGREES * elapsedTime, 0.0f));
     }
 
-    // 刷新世界空间三角形缓存：worldTriangles、shadowCasterTriangles、ndcTriangles。
-    RefreshWorldTriangles();
-
-    std::array<ClipVertex, 3> inputTriangle;
-    std::array<ClipVertex, kMaxClipPolygonVertices> clippedPolygon;
-
-    PrepareTriangles(inputTriangle, clippedPolygon);
+    PrepareTriangles();
 
     // 阴影贴图必须在光照之前生成：光照阶段用它在光源空间做深度比较。
-    shaderPass.GenerateShadowMaps(lights, worldTriangles, shadowCasterTriangles);
+    shaderPass.GenerateShadowMaps(lights, shadowCasterTriangles);
 
-    rasterizer.Clear();
-    rasterizer.Rasterize(ndcTriangles);
+    rasterizer.Rasterize(ndcTriangles, workers);
     shaderPass.SetFXAAParameters(rasterizer.GetWidth(), rasterizer.GetHeight(),
         rasterizer.dirtyMinX, rasterizer.dirtyMaxX, rasterizer.dirtyMinY, rasterizer.dirtyMaxY);
 
     // 对各片元执行 Blinn-Phong 光照（平行光带 shadow map）并写回颜色缓冲。
-    shaderPass.HandleLight(rasterizer.GetFragments(), lights, camera.GetPosition(), lightConfig);
+    shaderPass.HandleLight(rasterizer, lights, camera.GetPosition(), lightConfig, workers);
 
     screen.Present(shaderPass.GetColorBuffer());
 }
 
-void World::PrepareTriangles(std::array<ClipVertex, 3ULL>& inputTriangle, std::array<ClipVertex, 9ULL>& clippedPolygon)
+void World::PrepareTriangles()
 {
-    // 视图投影变换：世界空间 -> 裁剪空间。
+    constexpr std::size_t trianglesPerBatch = 1024; // 每个批次的三角形数：每个线程处理一个批次。
+    shadowCasterTriangles.clear();
+    ndcTriangles.clear();
+
     const glm::mat4 viewProjectionMatrix = camera.getProjectionMatrix() * camera.getViewMatrix();
-    for (auto& object : objects)
+    for (const auto& object : objects)
     {
-        const std::vector<std::array<Vertex, 3>> objectTriangles = object->getVertices();
-        worldTriangles.insert(worldTriangles.end(), objectTriangles.begin(), objectTriangles.end());
+        object->GetWorldTriangles(objectTriangles, &workers);
         if (object->CastsShadow())
         {
             shadowCasterTriangles.insert(shadowCasterTriangles.end(), objectTriangles.begin(), objectTriangles.end());
         }
-        ndcTriangles.reserve(ndcTriangles.size() + objectTriangles.size());
 
-        for (std::size_t triangleIndex = 0; triangleIndex < objectTriangles.size(); ++triangleIndex)
+        const std::size_t batchCount = (objectTriangles.size() + trianglesPerBatch - 1) / trianglesPerBatch;
+        if (clippedBatches.size() < batchCount)
         {
-            const std::array<Vertex, 3>& triangle = objectTriangles[triangleIndex];
-            // 材质是面级属性：同一三角形的三个顶点共享同一个材质指针。
-            const Material* material = object->GetTriangleMaterial(triangleIndex);
-
-            for (int i = 0; i < 3; ++i)
+            clippedBatches.resize(batchCount);
+        }
+        workers.Run(batchCount, [&](std::size_t batchIndex) {
+            std::array<ClipVertex, 3> inputTriangle;
+            std::array<ClipVertex, kMaxClipPolygonVertices> clippedPolygon;
+            auto& output = clippedBatches[batchIndex];
+            output.clear();
+            const std::size_t begin = batchIndex * trianglesPerBatch;
+            const std::size_t end = std::min(begin + trianglesPerBatch, objectTriangles.size());
+            output.reserve(end - begin);
+            for (std::size_t triangleIndex = begin; triangleIndex < end; ++triangleIndex)
             {
-                // 只变换位置（法线已经由 getVertices() 变到世界空间）。
-                inputTriangle[i].clipPosition = viewProjectionMatrix * triangle[i].getPosition();
-                inputTriangle[i].worldPosition = triangle[i].getPosition();
-                inputTriangle[i].worldNormal = triangle[i].getNormal();
-                inputTriangle[i].uv = triangle[i].getUv();
-                inputTriangle[i].color = triangle[i].getColor();
-                inputTriangle[i].material = material;
-            }
+                const std::array<Vertex, 3>& triangle = objectTriangles[triangleIndex];
+                // 材质是面级属性：同一三角形的三个顶点共享同一个材质指针。
+                const Material* material = object->GetTriangleMaterial(triangleIndex);
 
-            // 把三角形裁剪到 6 个视锥平面内（齐次裁剪空间，w 尚未除）。
-            const int polygonVertexCount = ClipTriangleAgainstFrustum(inputTriangle, clippedPolygon);
-            if (polygonVertexCount < 3)
-            {
-                continue;
-            }
-
-            // 扇形三角化：裁剪得到的凸多边形拆成若干完全位于视锥内的三角形。
-            for (int k = 1; k + 1 < polygonVertexCount; ++k)
-            {
-                const std::array<const ClipVertex*, 3> polygonTriangle = {
-                    &clippedPolygon[0], &clippedPolygon[k], &clippedPolygon[k + 1]};
-                std::array<VertexOut, 3> ndcTriangle;
                 for (int i = 0; i < 3; ++i)
                 {
-                    const ClipVertex& vertex = *polygonTriangle[i];
-                    // 透视除法：裁剪空间 -> 归一化设备坐标（NDC）。
-                    ndcTriangle[i].inv_w = 1.0f / vertex.clipPosition.w;
-                    ndcTriangle[i].clipSpacePosition = vertex.clipPosition * ndcTriangle[i].inv_w;
-                    ndcTriangle[i].worldPosition = vertex.worldPosition;
-                    ndcTriangle[i].worldNormal = vertex.worldNormal;
-                    ndcTriangle[i].uv = vertex.uv;
-                    ndcTriangle[i].material = vertex.material;
-                    ndcTriangle[i].color = vertex.color;
+                    // 只变换位置（法线已经变到世界空间）。
+                    inputTriangle[i].clipPosition = viewProjectionMatrix * triangle[i].getPosition();
+                    inputTriangle[i].worldPosition = triangle[i].getPosition();
+                    inputTriangle[i].worldNormal = triangle[i].getNormal();
+                    inputTriangle[i].uv = triangle[i].getUv();
+                    inputTriangle[i].color = triangle[i].getColor();
+                    inputTriangle[i].material = material;
                 }
-                ndcTriangles.push_back(ndcTriangle);
+
+                // 把三角形裁剪到 6 个视锥平面内（齐次裁剪空间，w 尚未除）。
+                const int polygonVertexCount = ClipTriangleAgainstFrustum(inputTriangle, clippedPolygon);
+                if (polygonVertexCount < 3)
+                {
+                    continue;
+                }
+
+                // 扇形三角化：裁剪得到的凸多边形拆成若干完全位于视锥内的三角形。
+                for (int k = 1; k + 1 < polygonVertexCount; ++k)
+                {
+                    const std::array<const ClipVertex*, 3> polygonTriangle = {
+                        &clippedPolygon[0], &clippedPolygon[k], &clippedPolygon[k + 1]};
+                    std::array<VertexOut, 3> ndcTriangle;
+                    for (int i = 0; i < 3; ++i)
+                    {
+                        const ClipVertex& vertex = *polygonTriangle[i];
+                        // 透视除法：裁剪空间 -> 归一化设备坐标（NDC）。
+                        ndcTriangle[i].inv_w = 1.0f / vertex.clipPosition.w;
+                        ndcTriangle[i].clipSpacePosition = vertex.clipPosition * ndcTriangle[i].inv_w;
+                        ndcTriangle[i].worldPosition = vertex.worldPosition;
+                        ndcTriangle[i].worldNormal = vertex.worldNormal;
+                        ndcTriangle[i].uv = vertex.uv;
+                        ndcTriangle[i].material = vertex.material;
+                        ndcTriangle[i].color = vertex.color;
+                    }
+                    output.push_back(ndcTriangle);
+                }
             }
+        });
+
+        // 保持原提交顺序，使等深度片元仍由先提交的三角形胜出。
+        for (std::size_t batchIndex = 0; batchIndex < batchCount; ++batchIndex)
+        {
+            const auto& batch = clippedBatches[batchIndex];
+            ndcTriangles.insert(ndcTriangles.end(), batch.begin(), batch.end());
         }
     }
 }
@@ -393,7 +416,6 @@ void World::BuildScene()
     sunLight.setIntensity(WorldConfig::SUN_LIGHT_INTENSITY);
     lights.push_back(sunLight);
 
-    worldTriangles.reserve(objects.size() * 10000); // 预分配空间，避免频繁 realloc。
-    shadowCasterTriangles.reserve(worldTriangles.capacity());
-    ndcTriangles.reserve(worldTriangles.capacity());
+    shadowCasterTriangles.reserve(objects.size() * 10000);
+    ndcTriangles.reserve(shadowCasterTriangles.capacity());
 }

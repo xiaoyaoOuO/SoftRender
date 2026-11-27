@@ -1,9 +1,28 @@
 #include "Rasterizer/Rasterizer.h"
 #include "Material/Material.h"
 #include "Texture/Texture.h"
+#include "Utility/PthreadPool.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+
+namespace
+{
+constexpr int rowsPerBand = 16; // 每个行带的像素行数。行带越高，线程间负载越不均衡；行带越低，线程间开销越大。
+}
+
+struct Rasterizer::PreparedTriangle
+{
+    const std::array<VertexOut, 3>* triangle = nullptr;
+    std::array<glm::vec2, 3> screenPositions;
+    std::array<float, 3> depths;
+    int minX, maxX, minY, maxY;
+    float invArea;
+    float dAdx, dAdy;
+    float dNudx, dNudy, dNvdx, dNvdy;
+    const Texture2D* diffuseTexture;
+    float textureWidth, textureHeight;
+};
 
 Rasterizer::Rasterizer() : Rasterizer(1, 1)
 {
@@ -26,10 +45,8 @@ void Rasterizer::Resize(int newWidth, int newHeight)
 
     const std::size_t pixelCount = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
     depthBuffer.assign(pixelCount, RasterizerUtils::MAX_DEPTH);
-    // 尺寸变化后旧的片段坐标已失效，一并丢弃。
-    fragments.clear();
-    // 一帧通常只有约 10% 像素有片元：预分配容量避免每帧 9 万次扩容。
-    fragments.reserve(pixelCount / 6 + 1024);
+    bands.clear();
+    bands.resize(1 + (height - 1) / rowsPerBand);
     fragmentSlot.assign(pixelCount, RasterizerUtils::NO_FRAGMENT);
 
     ResetDirtyBounds();
@@ -43,101 +60,163 @@ void Rasterizer::ResetDirtyBounds()
     dirtyMaxY = -1;
 }
 
-void Rasterizer::Clear()
+void Rasterizer::Rasterize(const std::vector<std::array<VertexOut, 3>>& triangles, PthreadPool& workers)
 {
-    const std::size_t pixelCount = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
-    if (depthBuffer.size() != pixelCount)
+    preparedTriangles.resize(triangles.size());
+    workers.RunRanges(triangles.size(), 4096, [&](std::size_t begin, std::size_t end) {
+        for (std::size_t i = begin; i < end; ++i)
+        {
+            PrepareTriangle(triangles[i], preparedTriangles[i]);
+        }
+    });
+
+    for (Band& band : bands)
     {
-        Resize(width, height);
+        band.triangles.clear();
+    }
+    // 按输入顺序分桶，保留同一像素上等深度的先后关系。
+    for (std::size_t i = 0; i < preparedTriangles.size(); ++i)
+    {
+        const PreparedTriangle& prepared = preparedTriangles[i];
+        if (prepared.triangle == nullptr)
+        {
+            continue;
+        }
+        const int firstBand = prepared.minY / rowsPerBand;
+        const int lastBand = prepared.maxY / rowsPerBand;
+        for (int band = firstBand; band <= lastBand; ++band)
+        {
+            bands[band].triangles.push_back(i);
+        }
     }
 
-    std::fill(depthBuffer.begin(), depthBuffer.end(), RasterizerUtils::MAX_DEPTH);
+    workers.Run(bands.size(), [&](std::size_t band) { RasterizeBand(band); });
 
-    fragments.clear();
-    std::fill(fragmentSlot.begin(), fragmentSlot.end(), RasterizerUtils::NO_FRAGMENT);
     ResetDirtyBounds();
+    for (const Band& band : bands)
+    {
+        dirtyMinX = std::min(dirtyMinX, band.minX);
+        dirtyMaxX = std::max(dirtyMaxX, band.maxX);
+        dirtyMinY = std::min(dirtyMinY, band.minY);
+        dirtyMaxY = std::max(dirtyMaxY, band.maxY);
+    }
 }
 
-void Rasterizer::Rasterize(const std::vector<std::array<VertexOut, 3>> &triangles)
+void Rasterizer::PrepareTriangle(const std::array<VertexOut, 3>& triangle, PreparedTriangle& prepared) const
 {
+    prepared.triangle = nullptr;
+    if (IsOutsideScreen(triangle))
+    {
+        return;
+    }
+
     const float halfWidth = static_cast<float>(width) * 0.5f;
     const float halfHeight = static_cast<float>(height) * 0.5f;
-
-    for (const auto& triangle : triangles)
+    auto& screenPositions = prepared.screenPositions;
+    for (int i = 0; i < 3; ++i)
     {
-        // 屏幕空间坐标 (x, y)、用于插值的 NDC 深度、顶点颜色以及世界空间法线。
-        std::array<glm::vec2, 3> screenPositions;
-        std::array<float, 3> depths;
-        std::array<Color, 3> colors;
+        const glm::vec4& ndc = triangle[i].clipSpacePosition;
+        screenPositions[i] = glm::vec2((ndc.x + 1.0f) * halfWidth, (1.0f - ndc.y) * halfHeight);
+        prepared.depths[i] = ndc.z;
+    }
 
-        // 简单的裁剪替代方案：只要有一个顶点位于 NDC 立方体之外，整个三角形就被丢弃
-        bool isOutside = IsOutsideScreen(triangle);
-        if (isOutside)
-        {
-            continue;
-        }
+    // 计算屏幕空间包围盒并钳制到帧缓冲范围内
+    const int minX = RasterizerUtils::ClampMin(std::min({ screenPositions[0].x, screenPositions[1].x, screenPositions[2].x }));
+    const int maxX = RasterizerUtils::ClampMax(std::max({ screenPositions[0].x, screenPositions[1].x, screenPositions[2].x }), width);
+    const int minY = RasterizerUtils::ClampMin(std::min({ screenPositions[0].y, screenPositions[1].y, screenPositions[2].y }));
+    const int maxY = RasterizerUtils::ClampMax(std::max({ screenPositions[0].y, screenPositions[1].y, screenPositions[2].y }), height);
+    if (minX > maxX || minY > maxY)
+    {
+        return;
+    }
 
-        // 视口变换：NDC [-1, 1] -> 像素坐标 [0, width) x [0, height)。
-        // NDC 的 +Y 向上，而帧缓冲的行向下，因此需要翻转 Y。
-        for (int i = 0; i < 3; ++i)
-        {
-            const glm::vec4& ndc = triangle[i].clipSpacePosition;
-            screenPositions[i] = glm::vec2(
-                (ndc.x + 1.0f) * halfWidth,
-                (1.0f - ndc.y) * halfHeight);
-            depths[i] = ndc.z;
-            colors[i] = triangle[i].color;
-        }
+    const float area = RasterizerUtils::EdgeFunction(screenPositions[0], screenPositions[1], screenPositions[2]);
+    if (std::abs(area) < RasterizerUtils::EPSILON)
+    {
+        return; // 退化（面积为零）的三角形。
+    }
+    const float invArea = 1.0f / area;
 
-        // 计算屏幕空间包围盒并钳制到帧缓冲范围内
-        const int minX = RasterizerUtils::ClampMin(std::min({ screenPositions[0].x, screenPositions[1].x, screenPositions[2].x }));
-        const int maxX = RasterizerUtils::ClampMax(std::max({ screenPositions[0].x, screenPositions[1].x, screenPositions[2].x }), width);
-        const int minY = RasterizerUtils::ClampMin(std::min({ screenPositions[0].y, screenPositions[1].y, screenPositions[2].y }));
-        const int maxY = RasterizerUtils::ClampMax(std::max({ screenPositions[0].y, screenPositions[1].y, screenPositions[2].y }), height);
-        if (minX > maxX || minY > maxY)
-        {
-            continue;
-        }
+    // ---- 纹理 LOD 需要的逐三角形常量 -------------------------------------
+    // 透视校正属性 attr = N / A，其中 A = Σ b_i * inv_w_i、N = Σ b_i * attr_i * inv_w_i，
+    // b_i 是屏幕空间重心坐标。
+    const float iw0 = triangle[0].inv_w;
+    const float iw1 = triangle[1].inv_w;
+    const float iw2 = triangle[2].inv_w;
+    const glm::vec2 uv0 = triangle[0].uv;
+    const glm::vec2 uv1 = triangle[1].uv;
+    const glm::vec2 uv2 = triangle[2].uv;
 
-        const float area = RasterizerUtils::EdgeFunction(screenPositions[0], screenPositions[1], screenPositions[2]);
-        if (std::abs(area) < RasterizerUtils::EPSILON)
-        {
-            continue; // 退化（面积为零）的三角形。
-        }
-        const float invArea = 1.0f / area;
+    const float db0dx = -(screenPositions[2].y - screenPositions[1].y) * invArea;
+    const float db0dy = (screenPositions[2].x - screenPositions[1].x) * invArea;
+    const float db1dx = -(screenPositions[0].y - screenPositions[2].y) * invArea;
+    const float db1dy = (screenPositions[0].x - screenPositions[2].x) * invArea;
+    const float db2dx = -(screenPositions[1].y - screenPositions[0].y) * invArea;
+    const float db2dy = (screenPositions[1].x - screenPositions[0].x) * invArea;
 
-        // ---- 纹理 LOD 需要的逐三角形常量 -------------------------------------
-        // 透视校正属性 attr = N / A，其中 A = Σ b_i * inv_w_i、N = Σ b_i * attr_i * inv_w_i，
-        // b_i 是屏幕空间重心坐标。
+    const float dAdx = db0dx * iw0 + db1dx * iw1 + db2dx * iw2;
+    const float dAdy = db0dy * iw0 + db1dy * iw1 + db2dy * iw2;
+    const float dNudx = db0dx * uv0.x * iw0 + db1dx * uv1.x * iw1 + db2dx * uv2.x * iw2;
+    const float dNudy = db0dy * uv0.x * iw0 + db1dy * uv1.x * iw1 + db2dy * uv2.x * iw2;
+    const float dNvdx = db0dx * uv0.y * iw0 + db1dx * uv1.y * iw1 + db2dx * uv2.y * iw2;
+    const float dNvdy = db0dy * uv0.y * iw0 + db1dy * uv1.y * iw1 + db2dy * uv2.y * iw2;
+
+    // 只有带贴图的三角形才需要算 LOD；没有贴图时 lod 恒为 0（不采样）。
+    const Texture2D* diffuseTexture = (triangle[0].material != nullptr)
+                                          ? triangle[0].material->GetDiffuseTexture()
+                                          : nullptr;
+    const float textureWidth =
+        (diffuseTexture != nullptr) ? static_cast<float>(diffuseTexture->GetWidth()) : 1.0f;
+    const float textureHeight =
+        (diffuseTexture != nullptr) ? static_cast<float>(diffuseTexture->GetHeight()) : 1.0f;
+    prepared.triangle = &triangle;
+    prepared.minX = minX;
+    prepared.maxX = maxX;
+    prepared.minY = minY;
+    prepared.maxY = maxY;
+    prepared.invArea = invArea;
+    prepared.dAdx = dAdx;
+    prepared.dAdy = dAdy;
+    prepared.dNudx = dNudx;
+    prepared.dNudy = dNudy;
+    prepared.dNvdx = dNvdx;
+    prepared.dNvdy = dNvdy;
+    prepared.diffuseTexture = diffuseTexture;
+    prepared.textureWidth = textureWidth;
+    prepared.textureHeight = textureHeight;
+}
+
+void Rasterizer::RasterizeBand(std::size_t bandIndex)
+{
+    Band& band = bands[bandIndex];
+    const int firstRow = static_cast<int>(bandIndex) * rowsPerBand;
+    const int rowCount = std::min(rowsPerBand, height - firstRow);
+    const std::size_t firstPixel = static_cast<std::size_t>(firstRow) * width;
+    const std::size_t pixelCount = static_cast<std::size_t>(rowCount) * width;
+    std::fill_n(depthBuffer.data() + firstPixel, pixelCount, RasterizerUtils::MAX_DEPTH);
+    std::fill_n(fragmentSlot.data() + firstPixel, pixelCount, RasterizerUtils::NO_FRAGMENT);
+    auto& fragments = band.fragments;
+    fragments.clear();
+    band.minX = width;
+    band.maxX = -1;
+    band.minY = height;
+    band.maxY = -1;
+
+    for (const std::size_t triangleIndex : band.triangles)
+    {
+        const PreparedTriangle& prepared = preparedTriangles[triangleIndex];
+        const auto& triangle = *prepared.triangle;
+        const auto& screenPositions = prepared.screenPositions;
+        const auto& depths = prepared.depths;
+        const std::array<Color, 3> colors{triangle[0].color, triangle[1].color, triangle[2].color};
+        const int minX = prepared.minX;
+        const int maxX = prepared.maxX;
+        const int minY = std::max(prepared.minY, firstRow);
+        const int maxY = std::min(prepared.maxY, firstRow + rowCount - 1);
+        const float invArea = prepared.invArea;
         const float iw0 = triangle[0].inv_w;
         const float iw1 = triangle[1].inv_w;
         const float iw2 = triangle[2].inv_w;
-        const glm::vec2 uv0 = triangle[0].uv;
-        const glm::vec2 uv1 = triangle[1].uv;
-        const glm::vec2 uv2 = triangle[2].uv;
-
-        const float db0dx = -(screenPositions[2].y - screenPositions[1].y) * invArea;
-        const float db0dy = (screenPositions[2].x - screenPositions[1].x) * invArea;
-        const float db1dx = -(screenPositions[0].y - screenPositions[2].y) * invArea;
-        const float db1dy = (screenPositions[0].x - screenPositions[2].x) * invArea;
-        const float db2dx = -(screenPositions[1].y - screenPositions[0].y) * invArea;
-        const float db2dy = (screenPositions[1].x - screenPositions[0].x) * invArea;
-
-        const float dAdx = db0dx * iw0 + db1dx * iw1 + db2dx * iw2;
-        const float dAdy = db0dy * iw0 + db1dy * iw1 + db2dy * iw2;
-        const float dNudx = db0dx * uv0.x * iw0 + db1dx * uv1.x * iw1 + db2dx * uv2.x * iw2;
-        const float dNudy = db0dy * uv0.x * iw0 + db1dy * uv1.x * iw1 + db2dy * uv2.x * iw2;
-        const float dNvdx = db0dx * uv0.y * iw0 + db1dx * uv1.y * iw1 + db2dx * uv2.y * iw2;
-        const float dNvdy = db0dy * uv0.y * iw0 + db1dy * uv1.y * iw1 + db2dy * uv2.y * iw2;
-
-        // 只有带贴图的三角形才需要算 LOD；没有贴图时 lod 恒为 0（不采样）。
-        const Texture2D* diffuseTexture = (triangle[0].material != nullptr)
-                                              ? triangle[0].material->GetDiffuseTexture()
-                                              : nullptr;
-        const float textureWidth =
-            (diffuseTexture != nullptr) ? static_cast<float>(diffuseTexture->GetWidth()) : 1.0f;
-        const float textureHeight =
-            (diffuseTexture != nullptr) ? static_cast<float>(diffuseTexture->GetHeight()) : 1.0f;
 
         for (int y = minY; y <= maxY; ++y)
         {
@@ -168,16 +247,16 @@ void Rasterizer::Rasterize(const std::vector<std::array<VertexOut, 3>> &triangle
                 {
                     depthBuffer[index] = pixelDepth;
                     // 记录已写片元的包围盒（后处理只在这个范围内工作）。
-                    dirtyMinX = std::min(dirtyMinX, x);
-                    dirtyMaxX = std::max(dirtyMaxX, x);
-                    dirtyMinY = std::min(dirtyMinY, y);
-                    dirtyMaxY = std::max(dirtyMaxY, y);
+                    band.minX = std::min(band.minX, x);
+                    band.maxX = std::max(band.maxX, x);
+                    band.minY = std::min(band.minY, y);
+                    band.maxY = std::max(band.maxY, y);
                     // 逐通道线性插值：三个顶点的颜色分别乘以自己的重心坐标
                     Color color1 = colors[0] * w0;
                     Color color2 = colors[1] * w1;
                     Color color3 = colors[2] * w2;
                     Color pixel = color1 + color2 + color3;
-                    
+
                     glm::vec4 worldPosition = GetVertexWorldPosition(triangle, {w0, w1, w2});
 
                     // 透视校正插值世界空间法线
@@ -190,21 +269,21 @@ void Rasterizer::Rasterize(const std::vector<std::array<VertexOut, 3>> &triangle
                     // lod = log2(texel/像素)。放大（比值 < 1）时为 0，即采样原图；
                     // 退化 UV（导数为 0）也自然落到 0，不会出现除零或巨大 lod。
                     float uvLod = 0.0f;
-                    if (diffuseTexture != nullptr)
+                    if (prepared.diffuseTexture != nullptr)
                     {
                         const float a = w0 * iw0 + w1 * iw1 + w2 * iw2;
                         if (std::abs(a) > RasterizerUtils::EPSILON)
                         {
-                            const float dudx = (dNudx - uv.x * dAdx) / a;
-                            const float dudy = (dNudy - uv.x * dAdy) / a;
-                            const float dvdx = (dNvdx - uv.y * dAdx) / a;
-                            const float dvdy = (dNvdy - uv.y * dAdy) / a;
+                            const float dudx = (prepared.dNudx - uv.x * prepared.dAdx) / a;
+                            const float dudy = (prepared.dNudy - uv.x * prepared.dAdy) / a;
+                            const float dvdx = (prepared.dNvdx - uv.y * prepared.dAdx) / a;
+                            const float dvdy = (prepared.dNvdy - uv.y * prepared.dAdy) / a;
                             const float texelsPerPixelX =
-                                std::sqrt((dudx * textureWidth) * (dudx * textureWidth) +
-                                          (dvdx * textureHeight) * (dvdx * textureHeight));
+                                std::sqrt((dudx * prepared.textureWidth) * (dudx * prepared.textureWidth) +
+                                          (dvdx * prepared.textureHeight) * (dvdx * prepared.textureHeight));
                             const float texelsPerPixelY =
-                                std::sqrt((dudy * textureWidth) * (dudy * textureWidth) +
-                                          (dvdy * textureHeight) * (dvdy * textureHeight));
+                                std::sqrt((dudy * prepared.textureWidth) * (dudy * prepared.textureWidth) +
+                                          (dvdy * prepared.textureHeight) * (dvdy * prepared.textureHeight));
                             const float texelsPerPixel = std::max(texelsPerPixelX, texelsPerPixelY);
                             if (texelsPerPixel > 1.0f)
                             {

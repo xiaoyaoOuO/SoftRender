@@ -8,6 +8,7 @@
 
 class Material;  // 面级材质（渲染材质）；只在需要成员调用时包含 Material/Material.h
 class Texture2D; // 材质持有的贴图；这里只返回非拥有指针
+class PthreadPool;
 
 // World 可绘制对象的基类。物体拥有自己的模型变换，
 // 并向外提供世界空间中的三角形供光栅化器使用。
@@ -17,6 +18,9 @@ public:
     virtual ~Object();
 
     virtual std::vector<std::array<Vertex, 3>> getVertices() const = 0;
+
+    // 把世界空间三角形写入可复用缓冲，输出顺序与 getVertices() 一致。
+    virtual void GetWorldTriangles(std::vector<std::array<Vertex, 3>>& triangles, PthreadPool* workers) const;
 
     // 第 triangleIndex 个三角形（与 getVertices() 返回顺序一致）使用的材质；
     virtual const Material* GetTriangleMaterial(std::size_t /*triangleIndex*/) const

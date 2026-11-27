@@ -10,6 +10,7 @@
 
 #include "Material/Material.h"
 #include "Rasterizer/Rasterizer.h"
+#include "Utility/PthreadPool.h"
 
 
 namespace
@@ -49,7 +50,6 @@ constexpr float kGoldenAngle = 2.39996322972865332f; // 2*pi*(1-1/phi)，Vogel �
 } // 命名空间
 
 void ShaderPass::GenerateShadowMaps(const std::vector<Light> &lights,
-                                    [[maybe_unused]] const std::vector<std::array<Vertex, 3>> &sceneTriangles,
                                     const std::vector<std::array<Vertex, 3>> &casterTriangles)
 {
     // 阴影贴图每帧重建
@@ -481,12 +481,23 @@ float ShaderPass::ComputeShadowFactor(const ShadowMap &shadowMap, const glm::vec
     return static_cast<float>(litSampleCount) * (1.0f / static_cast<float>(PCF_TAP_COUNT));
 }
 
-void ShaderPass::HandleLight(const std::vector<std::pair<std::size_t, Fragment>> &fragments, const std::vector<Light> &lights, const glm::vec3 &cameraPosition, const WorldLightConfig &lightConfig)
+void ShaderPass::HandleLight(const Rasterizer& rasterizer, const std::vector<Light>& lights,
+    const glm::vec3& cameraPosition, const WorldLightConfig& lightConfig, PthreadPool& workers)
 {
     // 环境光与具体光源无关：颜色转成 [0, 1] 的浮点系数，整帧只需准备一次。
     const glm::vec3& environmentColor = lightConfig.EnvironmentColor.getLinearColor();
     const glm::vec3 environmentTerm = environmentColor * (lightConfig.K_Environment * lightConfig.EnvironmentIntensity);
 
+    workers.Run(rasterizer.GetFragmentBandCount(), [&](std::size_t band) {
+        ShadeFragments(rasterizer.GetFragments(band), lights, cameraPosition, lightConfig, environmentTerm);
+    });
+    ApplyAntiAliasing(workers);
+}
+
+void ShaderPass::ShadeFragments(const std::vector<std::pair<std::size_t, Fragment>>& fragments,
+    const std::vector<Light>& lights, const glm::vec3& cameraPosition,
+    const WorldLightConfig& lightConfig, const glm::vec3& environmentTerm)
+{
     for (const std::pair<std::size_t, Fragment>& fragmentPair : fragments)
     {
         const std::size_t index = fragmentPair.first;
@@ -560,11 +571,9 @@ void ShaderPass::HandleLight(const std::vector<std::pair<std::size_t, Fragment>>
         const Color finalColor(result, 1.f);
         colorBuffer[index] = finalColor.getPixelColor(ColorFormat::RGBA8888);
     }
-
-    ApplyAntiAliasing();
 }
 
-void ShaderPass::ApplyAntiAliasing()
+void ShaderPass::ApplyAntiAliasing(PthreadPool& workers)
 {
     // FXAA 简化版（后处理）：只在亮度局部对比明显的像素上工作，先判断主边缘方向，
     // 再沿边缘方向做 1-2-3-2-1 的 5 抽头加权平均，按对比强度混合回原色。
@@ -592,106 +601,106 @@ void ShaderPass::ApplyAntiAliasing()
     const int lumaMaxX = std::min(width - 1, scanMaxX + 2);
     const int lumaMinY = std::max(0, scanMinY - 2);
     const int lumaMaxY = std::min(height - 1, scanMaxY + 2);
-    for (int y = lumaMinY; y <= lumaMaxY; ++y)
-    {
-        const std::size_t rowStart = static_cast<std::size_t>(y) * rowStride;
-        for (int x = lumaMinX; x <= lumaMaxX; ++x)
+    workers.RunRanges(lumaMaxY - lumaMinY + 1, 16, [&](std::size_t begin, std::size_t end) {
+        for (int y = lumaMinY + static_cast<int>(begin); y < lumaMinY + static_cast<int>(end); ++y)
         {
-            const glm::u8vec4& color = colorBuffer[rowStart + static_cast<std::size_t>(x)];
-            aaSamples[rowStart + static_cast<std::size_t>(x)] =
-                0.299f * static_cast<float>(color.r) +
-                0.587f * static_cast<float>(color.g) +
-                0.114f * static_cast<float>(color.b);
+            const std::size_t rowStart = static_cast<std::size_t>(y) * rowStride;
+            for (int x = lumaMinX; x <= lumaMaxX; ++x)
+            {
+                const glm::u8vec4& color = colorBuffer[rowStart + static_cast<std::size_t>(x)];
+                aaSamples[rowStart + static_cast<std::size_t>(x)] =
+                    0.299f * static_cast<float>(color.r) +
+                    0.587f * static_cast<float>(color.g) +
+                    0.114f * static_cast<float>(color.b);
+            }
         }
-    }
-
-    // 先把要改写的行段拷进副本：每个像素的抗锯齿结果只依赖原图，避免二次平均造成拖尾。
-    for (int y = scanMinY; y <= scanMaxY; ++y)
-    {
-        const std::size_t rowStart = static_cast<std::size_t>(y) * rowStride;
-        std::copy_n(colorBuffer.begin() + rowStart + static_cast<std::size_t>(scanMinX),
-                    static_cast<std::size_t>(scanMaxX - scanMinX + 1),
-                    aaResult.begin() + rowStart + static_cast<std::size_t>(scanMinX));
-    }
+    });
 
     constexpr float kTapWeights[5] = {1.0f, 2.0f, 3.0f, 2.0f, 1.0f};
-
-    for (int y = scanMinY; y <= scanMaxY; ++y)
-    {
-        for (int x = scanMinX; x <= scanMaxX; ++x)
+    workers.RunRanges(scanMaxY - scanMinY + 1, 16, [&](std::size_t begin, std::size_t end) {
+        for (int y = scanMinY + static_cast<int>(begin); y < scanMinY + static_cast<int>(end); ++y)
         {
-            const std::size_t index = static_cast<std::size_t>(y) * rowStride + static_cast<std::size_t>(x);
-            const float lumaM = aaSamples[index];
-            const float lumaN = aaSamples[index - rowStride];
-            const float lumaS = aaSamples[index + rowStride];
-            const float lumaW = aaSamples[index - 1];
-            const float lumaE = aaSamples[index + 1];
-            const float lumaNW = aaSamples[index - rowStride - 1];
-            const float lumaNE = aaSamples[index - rowStride + 1];
-            const float lumaSW = aaSamples[index + rowStride - 1];
-            const float lumaSE = aaSamples[index + rowStride + 1];
-
-            const float lumaMin = std::min({lumaM, lumaNW, lumaNE, lumaSW, lumaSE});
-            const float lumaMax = std::max({lumaM, lumaNW, lumaNE, lumaSW, lumaSE});
-            const float range = lumaMax - lumaMin;
-            // 低对比区域保持原样（背景大面积纯色不会被无谓地模糊）；
-            // 阈值随局部亮度自适应，暗部稍低一点，避免漏掉暗处锯齿。
-            if (range < std::max(10.0f, lumaMax * 0.125f))
+            const std::size_t rowStart = static_cast<std::size_t>(y) * rowStride;
+            // 低对比度像素直接沿用原色，所有采样都读 colorBuffer。
+            std::copy_n(colorBuffer.data() + rowStart + scanMinX,
+                        scanMaxX - scanMinX + 1, aaResult.data() + rowStart + scanMinX);
+            for (int x = scanMinX; x <= scanMaxX; ++x)
             {
-                continue;
+                const std::size_t index = static_cast<std::size_t>(y) * rowStride + static_cast<std::size_t>(x);
+                const float lumaM = aaSamples[index];
+                const float lumaN = aaSamples[index - rowStride];
+                const float lumaS = aaSamples[index + rowStride];
+                const float lumaW = aaSamples[index - 1];
+                const float lumaE = aaSamples[index + 1];
+                const float lumaNW = aaSamples[index - rowStride - 1];
+                const float lumaNE = aaSamples[index - rowStride + 1];
+                const float lumaSW = aaSamples[index + rowStride - 1];
+                const float lumaSE = aaSamples[index + rowStride + 1];
+
+                const float lumaMin = std::min({lumaM, lumaNW, lumaNE, lumaSW, lumaSE});
+                const float lumaMax = std::max({lumaM, lumaNW, lumaNE, lumaSW, lumaSE});
+                const float range = lumaMax - lumaMin;
+                // 低对比区域保持原样（背景大面积纯色不会被无谓地模糊）；
+                // 阈值随局部亮度自适应，暗部稍低一点，避免漏掉暗处锯齿。
+                if (range < std::max(10.0f, lumaMax * 0.125f))
+                {
+                    continue;
+                }
+
+                // 二阶差分判断主边缘方向：edgeH 大 → 边缘更接近水平 → 沿 x 方向平滑。
+                const float edgeH = std::abs(lumaNW + lumaNE - 2.0f * lumaN) +
+                                    std::abs(lumaSW + lumaSE - 2.0f * lumaS);
+                const float edgeV = std::abs(lumaNW + lumaSW - 2.0f * lumaW) +
+                                    std::abs(lumaNE + lumaSE - 2.0f * lumaE);
+                const bool horizontalEdge = edgeH >= edgeV;
+
+                float accR = 0.0f;
+                float accG = 0.0f;
+                float accB = 0.0f;
+                float weightSum = 0.0f;
+                for (int tap = -2; tap <= 2; ++tap)
+                {
+                    const std::size_t sampleIndex =
+                        horizontalEdge
+                            ? static_cast<std::size_t>(y) * rowStride + static_cast<std::size_t>(std::clamp(x + tap, 0, width - 1))
+                            : static_cast<std::size_t>(std::clamp(y + tap, 0, height - 1)) * rowStride + static_cast<std::size_t>(x);
+                    const glm::u8vec4& sample = colorBuffer[sampleIndex];
+                    const float weight = kTapWeights[tap + 2];
+                    accR += static_cast<float>(sample.r) * weight;
+                    accG += static_cast<float>(sample.g) * weight;
+                    accB += static_cast<float>(sample.b) * weight;
+                    weightSum += weight;
+                }
+                const float inverseWeightSum = 1.0f / weightSum;
+                accR *= inverseWeightSum;
+                accG *= inverseWeightSum;
+                accB *= inverseWeightSum;
+
+                // 对比越强越接近“完全平均”，上限 0.75：既压掉锯齿，又保留一点原细节。
+                const float strength = std::min(0.75f, 0.35f + range / 255.0f * 0.8f);
+                const glm::u8vec4& center = colorBuffer[index];
+                const float blendedR = static_cast<float>(center.r) + (accR - static_cast<float>(center.r)) * strength;
+                const float blendedG = static_cast<float>(center.g) + (accG - static_cast<float>(center.g)) * strength;
+                const float blendedB = static_cast<float>(center.b) + (accB - static_cast<float>(center.b)) * strength;
+                aaResult[index] = glm::u8vec4(
+                    static_cast<std::uint8_t>(std::clamp(blendedR, 0.0f, 255.0f)),
+                    static_cast<std::uint8_t>(std::clamp(blendedG, 0.0f, 255.0f)),
+                    static_cast<std::uint8_t>(std::clamp(blendedB, 0.0f, 255.0f)),
+                    center.a);
             }
-
-            // 二阶差分判断主边缘方向：edgeH 大 → 边缘更接近水平 → 沿 x 方向平滑。
-            const float edgeH = std::abs(lumaNW + lumaNE - 2.0f * lumaN) +
-                                std::abs(lumaSW + lumaSE - 2.0f * lumaS);
-            const float edgeV = std::abs(lumaNW + lumaSW - 2.0f * lumaW) +
-                                std::abs(lumaNE + lumaSE - 2.0f * lumaE);
-            const bool horizontalEdge = edgeH >= edgeV;
-
-            float accR = 0.0f;
-            float accG = 0.0f;
-            float accB = 0.0f;
-            float weightSum = 0.0f;
-            for (int tap = -2; tap <= 2; ++tap)
-            {
-                const std::size_t sampleIndex =
-                    horizontalEdge
-                        ? static_cast<std::size_t>(y) * rowStride + static_cast<std::size_t>(x + tap)
-                        : static_cast<std::size_t>(y + tap) * rowStride + static_cast<std::size_t>(x);
-                const glm::u8vec4& sample = colorBuffer[sampleIndex];
-                const float weight = kTapWeights[tap + 2];
-                accR += static_cast<float>(sample.r) * weight;
-                accG += static_cast<float>(sample.g) * weight;
-                accB += static_cast<float>(sample.b) * weight;
-                weightSum += weight;
-            }
-            const float inverseWeightSum = 1.0f / weightSum;
-            accR *= inverseWeightSum;
-            accG *= inverseWeightSum;
-            accB *= inverseWeightSum;
-
-            // 对比越强越接近“完全平均”，上限 0.75：既压掉锯齿，又保留一点原细节。
-            const float strength = std::min(0.75f, 0.35f + range / 255.0f * 0.8f);
-            const glm::u8vec4& center = colorBuffer[index];
-            const float blendedR = static_cast<float>(center.r) + (accR - static_cast<float>(center.r)) * strength;
-            const float blendedG = static_cast<float>(center.g) + (accG - static_cast<float>(center.g)) * strength;
-            const float blendedB = static_cast<float>(center.b) + (accB - static_cast<float>(center.b)) * strength;
-            aaResult[index] = glm::u8vec4(
-                static_cast<std::uint8_t>(std::clamp(blendedR, 0.0f, 255.0f)),
-                static_cast<std::uint8_t>(std::clamp(blendedG, 0.0f, 255.0f)),
-                static_cast<std::uint8_t>(std::clamp(blendedB, 0.0f, 255.0f)),
-                center.a);
         }
-    }
+    });
 
-    // 只回拷扫描范围，避免整屏 memcpy。
-    for (int y = scanMinY; y <= scanMaxY; ++y)
-    {
-        const std::size_t rowStart = static_cast<std::size_t>(y) * rowStride;
-        std::copy_n(aaResult.begin() + rowStart + static_cast<std::size_t>(scanMinX),
-                    static_cast<std::size_t>(scanMaxX - scanMinX + 1),
-                    colorBuffer.begin() + rowStart + static_cast<std::size_t>(scanMinX));
-    }
+    // 等待所有滤波任务读完原图，再并行回写。
+    workers.RunRanges(scanMaxY - scanMinY + 1, 16, [&](std::size_t begin, std::size_t end) {
+        for (int y = scanMinY + static_cast<int>(begin); y < scanMinY + static_cast<int>(end); ++y)
+        {
+            const std::size_t rowStart = static_cast<std::size_t>(y) * rowStride;
+            std::copy_n(aaResult.begin() + rowStart + static_cast<std::size_t>(scanMinX),
+                        static_cast<std::size_t>(scanMaxX - scanMinX + 1),
+                        colorBuffer.begin() + rowStart + static_cast<std::size_t>(scanMinX));
+        }
+    });
 }
 
 void ShaderPass::SetFXAAParameters(int width, int height, int dirtyMinX, int dirtyMaxX, int dirtyMinY, int dirtyMaxY)

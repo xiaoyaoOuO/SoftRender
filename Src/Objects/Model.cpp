@@ -14,7 +14,7 @@ Model::Model(const std::string& objPath)
 
 Model::~Model() = default;
 
-bool Model::Load(const std::string& objPath, std::string* error)
+bool Model::Load(const std::filesystem::path& objPath, std::string* error)
 {
     ObjMesh newMesh;
     if (!ObjLoader::Load(objPath, newMesh, error))

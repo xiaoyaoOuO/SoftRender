@@ -1,6 +1,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -18,7 +19,7 @@ public:
     Texture2D() = default;
 
     // 从磁盘解码一张图片（PNG / JPG / TGA / BMP 等 stb_image 支持的格式）。
-    bool LoadFromFile(const std::string& path, std::string* error = nullptr);
+    bool LoadFromFile(const std::filesystem::path& path, std::string* error = nullptr);
 
     bool IsValid() const { return width > 0 && height > 0 && !mipLevels.empty(); }
     int GetWidth() const { return width; }
@@ -26,7 +27,7 @@ public:
     // mip 链级数（含 level 0），至少为 1。
     int GetMipLevelCount() const { return static_cast<int>(mipLevels.size()); }
     // 解码来源路径（只用于日志 / 调试）。
-    const std::string& GetSourcePath() const { return sourcePath; }
+    const std::filesystem::path& GetSourcePath() const { return sourcePath; }
 
     // 三线性采样：uv.x = 0/1 对应左右边缘，uv.y = 0 对应图像顶部行、uv.y = 1 对应底部行；
     // lod = 0 表示全分辨率（放大），越大越模糊；内部会 clamp 到 [0, mipLevelCount - 1]。
@@ -54,6 +55,6 @@ private:
 
     int width = 0;
     int height = 0;
-    std::string sourcePath;
+    std::filesystem::path sourcePath;
     std::vector<MipLevel> mipLevels; // mipLevels[0] 即原图
 };

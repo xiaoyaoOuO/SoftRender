@@ -17,6 +17,7 @@
 #include <utility>
 
 #include "Texture/Texture.h"
+#include "Utility/PathText.h"
 
 namespace
 {
@@ -350,10 +351,9 @@ void LoadMaterialLibrary(const fs::path& mtlPath,
 
 // 把 path 解析成真实存在的文件或目录：绝对路径直接判断；相对路径依次尝试
 // 当前工作目录、注册的搜索根目录，以及它们的各级祖先目录。
-fs::path ResolveExistingPath(const std::string& path, fs::file_type type = fs::file_type::regular)
+fs::path ResolveExistingPath(const fs::path& input, fs::file_type type = fs::file_type::regular)
 {
     std::error_code errorCode;
-    const fs::path input(path);
     if (input.empty())
     {
         return {};
@@ -421,7 +421,7 @@ fs::path ResolveTexturePath(const fs::path& objPath, const std::string& declared
 
 } // 命名空间
 
-bool ObjLoader::Load(const std::string& path, ObjMesh& outMesh, std::string* error)
+bool ObjLoader::Load(const fs::path& path, ObjMesh& outMesh, std::string* error)
 {
     const auto fail = [error](const std::string& message) -> bool
     {
@@ -435,18 +435,18 @@ bool ObjLoader::Load(const std::string& path, ObjMesh& outMesh, std::string* err
     const fs::path objPath = ResolveExistingPath(path);
     if (objPath.empty())
     {
-        return fail("找不到模型文件: " + path);
+        return fail("找不到模型文件: " + PathText(path));
     }
 
     std::ifstream file(objPath, std::ios::binary);
     if (!file)
     {
-        return fail("无法打开模型文件: " + objPath.string());
+        return fail("无法打开模型文件: " + PathText(objPath));
     }
     const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
     if (text.empty())
     {
-        return fail("模型文件是空的: " + objPath.string());
+        return fail("模型文件是空的: " + PathText(objPath));
     }
 
     // 第一遍只收集 mtllib：材质库在 .obj 里出现的位置并不固定，
@@ -673,7 +673,7 @@ bool ObjLoader::Load(const std::string& path, ObjMesh& outMesh, std::string* err
 
     if (mesh.triangles.empty())
     {
-        return fail("模型里没有解析到任何三角形: " + objPath.string());
+        return fail("模型里没有解析到任何三角形: " + PathText(objPath));
     }
 
     // 一致性断言：扇形三角化每 push 一个三角形都必须同步 push 一个材质下标，
@@ -686,7 +686,7 @@ bool ObjLoader::Load(const std::string& path, ObjMesh& outMesh, std::string* err
 
     if (mesh.name.empty())
     {
-        mesh.name = objPath.stem().string();
+        mesh.name = PathText(objPath.stem());
     }
 
     mesh.materials = std::move(materials);
@@ -703,7 +703,7 @@ bool ObjLoader::Load(const std::string& path, ObjMesh& outMesh, std::string* err
         }
     }
 
-    std::unordered_map<std::string, std::shared_ptr<Texture2D>> textureCache;
+    std::unordered_map<fs::path, std::shared_ptr<Texture2D>> textureCache;
     std::size_t texturedMaterialCount = 0;
     for (const std::uint32_t usedIndex : usedMaterialIndices)
     {
@@ -727,15 +727,14 @@ bool ObjLoader::Load(const std::string& path, ObjMesh& outMesh, std::string* err
             continue;
         }
 
-        const std::string texturePathString = texturePath.string();
-        std::shared_ptr<Texture2D>& cached = textureCache[texturePathString];
+        std::shared_ptr<Texture2D>& cached = textureCache[texturePath];
         if (!cached)
         {
             cached = std::make_shared<Texture2D>();
             std::string textureError;
-            if (!cached->LoadFromFile(texturePathString, &textureError))
+            if (!cached->LoadFromFile(texturePath, &textureError))
             {
-                std::cerr << "ObjLoader: warning: failed to load texture '" << texturePathString
+                std::cerr << "ObjLoader: warning: failed to load texture '" << PathText(texturePath)
                           << "' for material[" << usedIndex << "]: " << textureError << "\n";
                 cached.reset();
                 continue;
@@ -768,14 +767,14 @@ bool ObjLoader::Load(const std::string& path, ObjMesh& outMesh, std::string* err
     return true;
 }
 
-std::string ObjLoader::ResolveAssetPath(const std::string& path)
+fs::path ObjLoader::ResolveAssetPath(const fs::path& path)
 {
-    return ResolveExistingPath(path).string();
+    return ResolveExistingPath(path);
 }
 
-std::string ObjLoader::ResolveAssetDirectory(const std::string& path)
+fs::path ObjLoader::ResolveAssetDirectory(const fs::path& path)
 {
-    return ResolveExistingPath(path, fs::file_type::directory).string();
+    return ResolveExistingPath(path, fs::file_type::directory);
 }
 
 void ObjLoader::AddSearchRoot(const std::string& directory)

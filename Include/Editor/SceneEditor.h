@@ -1,0 +1,55 @@
+#pragma once
+
+#include "Editor/AssetCatalog.h"
+
+#include <array>
+#include <future>
+#include <memory>
+#include <string>
+#include <vector>
+
+class Material;
+class Model;
+class Object;
+class World;
+struct SDL_Texture;
+
+// 持有界面状态，场景对象及天空盒由 World 管理。
+class SceneEditor
+{
+public:
+    SceneEditor();
+    void Draw(World& world, SDL_Texture* frameTexture, int renderWidth, int renderHeight);
+
+private:
+    struct ModelLoadResult
+    {
+        std::shared_ptr<Model> model;
+        std::string error;
+    };
+
+    void SelectObject(const std::shared_ptr<Object>& object);
+    void DrawObjects(World& world, float height);
+    void DrawAssets(World& world);
+    void DrawSkyboxes(World& world);
+    void DrawInspector(World& world);
+    void DrawTexture(Material& material);
+    void StartModelLoad(const EditorAsset& asset);
+    void FinishModelLoad(World& world);
+    void ApplySkybox(World& world, const std::filesystem::path& directory, const std::string& label);
+    void SetStatus(std::string message, std::string details = {});
+
+    AssetCatalog assets;
+    std::filesystem::path selectedAsset;
+    std::weak_ptr<Object> selection;
+    bool selectInitialObject = true;
+    bool revealSelection = false;
+    std::vector<Material*> selectedMaterials;
+    std::size_t materialIndex = 0;
+    std::array<char, 1024> texturePath{};
+
+    std::string status;
+    std::string statusDetails;
+    std::string loadingName;
+    std::future<ModelLoadResult> modelLoad;
+};

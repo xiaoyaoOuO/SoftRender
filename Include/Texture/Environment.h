@@ -19,6 +19,8 @@ public:
     // 天空和选定的 IBL 分量独立加载，warnings 记录失败的资源。没有可用资源时返回 nullptr。
     static std::unique_ptr<const Environment> Load(const std::filesystem::path& directory, IblMode mode,
                                                    std::string& warnings);
+    // 资产扫描只检查目录布局，实际图像校验由 Load 完成。
+    static bool HasSkyFaces(const std::filesystem::path& directory);
     // 是否已成功加载完整的天空立方体贴图。
     bool HasSky() const { return skySize != 0; }
     // 是否已加载漫反射或镜面反射 IBL 数据。
@@ -38,6 +40,8 @@ public:
 private:
     // 贴图的尺寸和层数须与 bake_ibl.py 一致。
     static constexpr int FaceCount = 6;
+    static constexpr std::array<const char*, FaceCount> SkyFaceFiles = {
+        "posx.jpg", "negx.jpg", "posy.jpg", "negy.jpg", "posz.jpg", "negz.jpg"};
     static constexpr int DiffuseSize = 32;
     static constexpr int SpecularSize = 128;
     static constexpr int SpecularLevels = 8;

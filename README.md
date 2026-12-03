@@ -6,8 +6,9 @@
 
 - Windows + [MSYS2](https://www.msys2.org/) 的 **MinGW64** 工具链（GCC 14+）
 - CMake 3.21+
-- glm（header-only）与 SDL2
+- glm（header-only）与 SDL2 2.0.18+
 - 图片解码：`third_party/stb/stb_image.h`（v2.30，已 vendored 进仓库，**不需要额外安装**）
+- 编辑器 UI：Dear ImGui（已随仓库分发，见 `third_party/imgui/README.md`）
 
 > 第三方依赖只有 glm / SDL2 需要 `pacman` 安装；stb_image 是单头文件、随仓库一起分发，
 > 离线也能构建（版本 / 来源 / sha256 见 `third_party/stb/README.md`）。
@@ -50,7 +51,7 @@ cmake --build build
 ## 运行
 
 ```powershell
-# 打开窗口实时显示（关闭窗口或按 ESC 退出）；窗口标题栏会显示实时帧率
+# 打开场景编辑器（关闭窗口或按 ESC 退出）；窗口标题栏会显示实时帧率
 # （形如 "SoftRender | FPS 23.0  43.5 ms"，即程序名右侧）
 .\build\mingw64-release\bin\SoftRender.exe
 
@@ -58,13 +59,20 @@ cmake --build build
 cmake --build --preset mingw64-release --target run
 ```
 
+### 场景编辑器
+
+- 左侧 **Scene Objects** 列出当前场景的物体。选中物体后可在右侧编辑，也可用 **Unload Object** 将它移出场景。
+- 左侧 **Assets** 递归识别 `assets/` 里的 OBJ 和具备六张天空盒 JPEG 的目录。`Refresh` 重新扫描，**Load Object** 在后台读取所选 OBJ，并将新实例放到当前相机前方。**Skybox** 同时切换画面背景及其 IBL 数据，**Off** 关闭两者。
+- 右侧 **Inspector** 可调位置、欧拉角、缩放，以及 OBJ 实际引用的各组材质。拖动数值即可预览，双击数值可直接输入。手动编辑 Mary 的旋转后，她会停在指定朝向。
+- 材质支持编辑 Ka、Kd、Ks、Ke、光泽度、粗糙度和金属度。可在 **Diffuse Texture** 输入图片路径并加载或清除当前漫反射贴图。编辑内容保留在当前运行会话中。
+
 命令行参数：
 
 | 参数 | 说明 |
 | --- | --- |
 | `--width <px>` / `--height <px>` | 内部分辨率（默认 1280x720），窗口可自由拉伸缩放 |
 | `--threads <N>` | CPU 工作线程数，默认取逻辑处理器数与 12 中较小的值。传入 1 时在主线程渲染 |
-| `--environment <目录\|off>` | 指定环境资源目录，默认 `assets/cubemap/Skybox`。`off` 关闭天空盒和 IBL |
+| `--environment <目录\|off>` | 指定启动环境目录，默认 `assets/cubemap/GraceCathedral`。`off` 关闭天空盒和 IBL |
 | `--ibl <full\|diffuse\|specular\|off>` | 选择 IBL 分量，默认 `full`。`diffuse` 读取漫反射贴图，`specular` 读取镜面预过滤贴图和 BRDF LUT，`off` 只加载天空盒 |
 | `--scene <character\|iblgrid>` | 场景类型，默认 `character`（Mary、地面与平行光）。`iblgrid` 是 IBL 演示场景：3 行 8 列金属球，从左到右粗糙度 0 → 1，背景为环境天空盒 |
 | `--headless` | 使用 SDL 的 dummy 视频驱动，不弹窗（适合 CI / 无桌面环境） |
@@ -135,9 +143,8 @@ python tools/bake_ibl.py assets/cubemap/GraceCathedral
 
 ## 当前实现要点
 
-- **屏幕显示**：`Screen` 负责 SDL2 的窗口、渲染器和流式纹理；`Rasterizer` 只产出
-  `std::vector<glm::vec4>` 颜色缓冲，`Screen::Present` 把它转成 ARGB8888 上传显示。
-  窗口缩放使用 `SDL_RenderSetLogicalSize`，保持画面比例（黑边填充）。
+- **屏幕显示**：`Screen` 负责 SDL2 窗口、纹理上传和 ImGui 后端。编辑器的中央视口等比显示渲染结果，命令行 PPM 快照直接读取颜色缓冲。
+- **场景编辑**：`SceneEditor` 管理三栏布局、选择和控件，`AssetCatalog` 负责扫描资源，`World` 持有场景并在启动每帧的光栅化任务前应用编辑。
 - **OBJ 加载**：`ObjLoader` 解析 `.obj` 的 `v` / `vt` / `vn` / `f`（支持
   `v`、`v/vt`、`v//vn`、`v/vt/vn` 四种索引形式和负索引，多边形面做扇形三角化），
   以及 `usemtl` / `mtllib` / `o` / `g`；`.mtl` 解析 `newmtl` / `Ka` / `Kd` / `Ks` /

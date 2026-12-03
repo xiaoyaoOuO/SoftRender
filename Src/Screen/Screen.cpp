@@ -8,6 +8,10 @@
 #error "SDL headers not found; configure the SDL include path"
 #endif
 
+#include "imgui.h"
+#include "backends/imgui_impl_sdl2.h"
+#include "backends/imgui_impl_sdlrenderer2.h"
+
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -52,6 +56,36 @@ void SetVideoDriverEnvironment(bool headless)
     {
         unsetenv("SDL_VIDEODRIVER");
     }
+#endif
+}
+
+void ConfigureEditorFonts(ImGuiIO& io)
+{
+#ifdef _WIN32
+    if (const char* windowsDirectory = SDL_getenv("WINDIR"))
+    {
+        const std::string fonts = std::string(windowsDirectory) + "/Fonts/";
+        const std::string segoe = fonts + "segoeui.ttf";
+        const std::string yahei = fonts + "msyh.ttc";
+        const auto fontExists = [](const std::string& path) { return std::ifstream(path).good(); };
+        if (fontExists(segoe))
+        {
+            io.Fonts->AddFontFromFileTTF(segoe.c_str(), 16.0f);
+        }
+        if (fontExists(yahei))
+        {
+            if (io.Fonts->Fonts.empty())
+            {
+                io.Fonts->AddFontDefault();
+            }
+            ImFontConfig config;
+            config.MergeMode = true;
+            io.Fonts->AddFontFromFileTTF(yahei.c_str(), 16.0f, &config,
+                                         io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
+        }
+    }
+#else
+    (void)io;
 #endif
 }
 } // 命名空间
@@ -101,8 +135,9 @@ bool Screen::Initialize(const ScreenConfig& config)
         windowFlags |= SDL_WINDOW_HIDDEN;
     }
 
+    const bool showEditor = !config.headless && config.snapshotPath.empty();
     window = SDL_CreateWindow(config.title.c_str(), SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                              width, height, windowFlags);
+                              showEditor ? 1440 : width, showEditor ? 810 : height, windowFlags);
     if (window == nullptr)
     {
         LogSdlError("SDL_CreateWindow");
@@ -134,8 +169,8 @@ bool Screen::Initialize(const ScreenConfig& config)
         return false;
     }
 
-    // 像素空间的后备缓冲，通过信箱模式（letterboxing）缩放适配窗口。
-    if (SDL_RenderSetLogicalSize(renderer, width, height) != 0)
+    // 编辑器以窗口坐标布局，视口单独等比缩放渲染纹理。
+    if (!showEditor && SDL_RenderSetLogicalSize(renderer, width, height) != 0)
     {
         LogSdlError("SDL_RenderSetLogicalSize");
         Shutdown();
@@ -157,12 +192,46 @@ bool Screen::Initialize(const ScreenConfig& config)
         return false;
     }
 
+    if (showEditor)
+    {
+        SDL_SetWindowMinimumSize(window, 960, 540);
+        SDL_SetTextureScaleMode(texture, SDL_ScaleModeLinear);
+        IMGUI_CHECKVERSION();
+        ImGui::CreateContext();
+        ImGuiIO& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+        ConfigureEditorFonts(io);
+
+        const bool platformReady = ImGui_ImplSDL2_InitForSDLRenderer(window, renderer);
+        if (!platformReady || !ImGui_ImplSDLRenderer2_Init(renderer))
+        {
+            if (platformReady)
+            {
+                ImGui_ImplSDL2_Shutdown();
+            }
+            ImGui::DestroyContext();
+            std::cerr << "Screen: failed to initialize the editor UI backend\n";
+            Shutdown();
+            return false;
+        }
+        editorInitialized = true;
+    }
+
     initialized = true;
     return true;
 }
 
 void Screen::Shutdown()
 {
+    if (editorInitialized)
+    {
+        ImGui_ImplSDLRenderer2_Shutdown();
+        ImGui_ImplSDL2_Shutdown();
+        ImGui::DestroyContext();
+        editorInitialized = false;
+    }
+
     if (texture != nullptr)
     {
         SDL_DestroyTexture(texture);
@@ -212,6 +281,10 @@ void Screen::PollEvents()
     SDL_Event event{};
     while (SDL_PollEvent(&event) != 0)
     {
+        if (editorInitialized)
+        {
+            ImGui_ImplSDL2_ProcessEvent(&event);
+        }
         switch (event.type)
         {
         case SDL_QUIT:
@@ -224,7 +297,9 @@ void Screen::PollEvents()
             }
             break;
         case SDL_KEYDOWN:
-            if (event.key.keysym.scancode == SDL_SCANCODE_ESCAPE)
+            if (event.key.keysym.scancode == SDL_SCANCODE_ESCAPE &&
+                (!editorInitialized || (!ImGui::GetIO().WantTextInput &&
+                 !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup))))
             {
                 shouldClose = true;
             }
@@ -233,6 +308,18 @@ void Screen::PollEvents()
             break;
         }
     }
+}
+
+SDL_Texture* Screen::BeginEditorFrame()
+{
+    if (!editorInitialized)
+    {
+        return nullptr;
+    }
+    ImGui_ImplSDLRenderer2_NewFrame();
+    ImGui_ImplSDL2_NewFrame();
+    ImGui::NewFrame();
+    return texture;
 }
 
 bool Screen::ShouldClose() const
@@ -256,6 +343,11 @@ void Screen::Present(const std::vector<glm::u8vec4>& colorBuffer)
     {
         std::cerr << "Screen::Present: screen is not initialized\n";
         return;
+    }
+
+    if (editorInitialized)
+    {
+        ImGui::Render();
     }
 
     const std::size_t expectedPixels = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
@@ -292,7 +384,11 @@ void Screen::Present(const std::vector<glm::u8vec4>& colorBuffer)
         LogSdlError("SDL_RenderClear");
         return;
     }
-    if (SDL_RenderCopy(renderer, texture, nullptr, nullptr) != 0)
+    if (editorInitialized)
+    {
+        ImGui_ImplSDLRenderer2_RenderDrawData(ImGui::GetDrawData(), renderer);
+    }
+    else if (SDL_RenderCopy(renderer, texture, nullptr, nullptr) != 0)
     {
         LogSdlError("SDL_RenderCopy");
         return;

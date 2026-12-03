@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <limits>
 #include <vector>
 
@@ -34,23 +35,35 @@ void WriteLoadError(std::string* error, const char* fallback)
 }
 } // 命名空间
 
-bool Texture2D::LoadFromFile(const std::string& path, std::string* error)
+bool Texture2D::LoadFromFile(const std::filesystem::path& path, std::string* error)
 {
     Reset();
 
-    // 显式关闭 stb 的全局垂直翻转：方向只由 ObjLoader 在加载模型时统一翻一次
-    // （v = 1 - v），这里再翻就会上下颠倒。该开关是全局状态，所以每次加载前都
-    // 重新置 0，避免被别处的调用悄悄改掉。
-    stbi_set_flip_vertically_on_load(0);
+    // OBJ 的 UV 已经翻转一次。在当前加载线程禁用 stb 的图像翻转。
+    stbi_set_flip_vertically_on_load_thread(0);
 
     int w = 0;
     int h = 0;
     int channels = 0;
     // desired_channels = 3：统一解码成 RGB8，alpha 直接丢弃。
-    unsigned char* data = stbi_load(path.c_str(), &w, &h, &channels, 3);
+#ifdef _WIN32
+    std::FILE* file = _wfopen(path.c_str(), L"rb");
+#else
+    std::FILE* file = std::fopen(path.c_str(), "rb");
+#endif
+    if (!file)
+    {
+        if (error)
+        {
+            *error = "Could not open image file.";
+        }
+        return false;
+    }
+    unsigned char* data = stbi_load_from_file(file, &w, &h, &channels, 3);
+    std::fclose(file);
     if (data == nullptr)
     {
-        WriteLoadError(error, "stbi_load failed");
+        WriteLoadError(error, "Image decoding failed.");
         return false;
     }
 

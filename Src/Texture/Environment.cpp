@@ -1,6 +1,7 @@
 #include "Texture/Environment.h"
 
 #include "Light/LightConfig.h"
+#include "Utility/PathText.h"
 
 #include <algorithm>
 #include <cstring>
@@ -73,7 +74,7 @@ std::unique_ptr<const Environment> Environment::Load(const std::filesystem::path
 
 bool Environment::Warn(std::string& warnings, const std::filesystem::path& path, const char* reason)
 {
-    warnings += "\n  '" + path.string() + "': " + reason;
+    warnings += "\n  '" + PathText(path) + "': " + reason;
     return false;
 }
 
@@ -128,10 +129,16 @@ Environment::PngPixels Environment::ReadPng(const std::filesystem::path& path, i
     return pixels;
 }
 
+bool Environment::HasSkyFaces(const std::filesystem::path& directory)
+{
+    std::error_code error;
+    return std::all_of(SkyFaceFiles.begin(), SkyFaceFiles.end(), [&](const char* name) {
+        return std::filesystem::is_regular_file(directory / name, error);
+    });
+}
+
 bool Environment::ReadSky(const std::filesystem::path& directory, std::string& warnings)
 {
-    constexpr std::array<const char*, FaceCount> names = {
-        "posx.jpg", "negx.jpg", "posy.jpg", "negy.jpg", "posz.jpg", "negz.jpg"};
     constexpr int MaxJpegBytes = std::numeric_limits<int>::max();
     SkyFaces faces;
     int size = 0;
@@ -139,7 +146,7 @@ bool Environment::ReadSky(const std::filesystem::path& directory, std::string& w
     std::vector<std::uint8_t> jpeg;
     for (int face = 0; face < FaceCount; ++face)
     {
-        const auto path = directory / names[face];
+        const auto path = directory / SkyFaceFiles[face];
         if (!ReadImageBytes(path, jpeg, warnings))
         {
             return false;

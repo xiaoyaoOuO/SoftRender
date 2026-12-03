@@ -8,11 +8,14 @@
 #include "Shader/ShaderPass.h"
 #include "Shader/SkyBackground.h"
 #include "Utility/PthreadPool.h"
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
 
 class Environment;
+class Model;
+class SceneEditor;
 
 // 场景类型：默认的角色场景，或用于展示 IBL 粗糙度变化的球阵。
 enum class SceneKind
@@ -21,19 +24,29 @@ enum class SceneKind
     IblGrid,
 };
 
+struct SceneObject
+{
+    std::string name;
+    std::shared_ptr<Object> object;
+};
+
+struct WorldSettings
+{
+    unsigned short threadCount = 0; // 0 表示自动选择线程数
+    std::string environmentDirectory = "assets/cubemap/GraceCathedral";
+    IblMode iblMode = IblMode::Full;
+    SceneKind sceneKind = SceneKind::Character;
+};
+
 // 负责持有场景、相机与光栅化器，并驱动帧循环。
 // Screen 负责把渲染得到的颜色缓冲显示到 SDL 窗口中。
 class World
 {
 public:
-    static constexpr const char* DefaultEnvironmentDirectory = "assets/cubemap/GraceCathedral";
-
     World();
     ~World();
 
-    bool Initialize(const ScreenConfig& config, unsigned threadCount = 0,
-                    const std::string& environmentDirectory = DefaultEnvironmentDirectory,
-                    IblMode iblMode = IblMode::Full, SceneKind scene = SceneKind::Character);
+    bool Initialize(const ScreenConfig& config, const WorldSettings& settings);
     void Run();
     bool ShouldClose() const;
     void Tick(float deltaTime);
@@ -44,7 +57,15 @@ public:
     /// 快照模式（--snapshot）写盘失败时为 true，调用方可用它返回非零退出码。
     bool SnapshotFailed() const;
 
+    const std::vector<SceneObject>& GetObjects() const { return objects; }
+    void AddModel(std::string name, std::shared_ptr<Model> model);
+    void RemoveObject(const Object& object);
+
+    bool SwitchSkybox(const std::filesystem::path& directory, std::string& details);
+    const std::filesystem::path& GetEnvironmentDirectory() const { return environmentDirectory; }
+
 private:
+    bool LoadEnvironment(const std::filesystem::path& directory, bool requireSky, std::string& details);
     // 创建场景（按 sceneKind 分派）。
     void BuildScene();
     // 3 行 8 列的镜面球阵：从左到右粗糙度 0 -> 1，用于展示 IBL 预过滤效果。
@@ -58,10 +79,7 @@ private:
 
     void PrepareTriangles();
 
-    std::vector<std::shared_ptr<Object>> objects;
-
-    // 角色物体（绕自身 Y 轴旋转、并投射阴影）；模型加载失败时为空。
-    std::shared_ptr<Object> characterObject;
+    std::vector<SceneObject> objects;
 
     std::vector<Light> lights;
 
@@ -70,6 +88,7 @@ private:
     Rasterizer rasterizer;
 
     Screen screen;
+    std::unique_ptr<SceneEditor> editor;
 
     WorldLightConfig lightConfig;
 
@@ -91,6 +110,8 @@ private:
     float displayFrameMilliseconds = 0.0f; // 最近一个完整窗口的平均帧时间（毫秒）。
     
     std::unique_ptr<const Environment> environment;
+    std::filesystem::path environmentDirectory = "off";
+    IblMode iblMode = IblMode::Full;
     SkyBackground skyBackground;
 private:
     std::vector<std::array<Vertex, 3>> objectTriangles;

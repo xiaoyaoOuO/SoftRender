@@ -2,6 +2,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <limits>
 #include <string>
 #include <vector>
@@ -46,11 +47,11 @@ public:
     // path 可以是绝对路径、相对当前工作目录的路径，或 "assets/..." 这类资产相对路径
     // （会依次在当前工作目录、已注册的搜索根以及它们的各层祖先目录里查找）。
     // 失败时返回 false，并把原因写进 error（error 可以为空）。
-    static bool Load(const std::string& path, ObjMesh& outMesh, std::string* error = nullptr);
+    static bool Load(const std::filesystem::path& path, ObjMesh& outMesh, std::string* error = nullptr);
 
     // 把资产相对路径解析成磁盘上的真实路径；找不到时返回空字符串。
-    static std::string ResolveAssetPath(const std::string& path);
-    static std::string ResolveAssetDirectory(const std::string& path);
+    static std::filesystem::path ResolveAssetPath(const std::filesystem::path& path);
+    static std::filesystem::path ResolveAssetDirectory(const std::filesystem::path& path);
 
     // 追加一个资产搜索根（例如可执行文件所在目录），供文件和目录查找使用。
     static void AddSearchRoot(const std::string& directory);

@@ -19,7 +19,7 @@ public:
 
     // 加载模型。path 规则见 ObjLoader::Load：支持绝对路径、相对工作目录的路径
     // 以及 "assets/mary/mary.obj" 这类资产相对路径。
-    bool Load(const std::string& objPath, std::string* error = nullptr);
+    bool Load(const std::filesystem::path& objPath, std::string* error = nullptr);
     bool IsLoaded() const { return loaded; }
 
     const ObjMesh& GetMesh() const { return mesh; }

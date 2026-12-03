@@ -21,8 +21,7 @@ struct ScreenConfig
 };
 
 
-/// 这是唯一接触平台层（SDL2）的类。渲染器的其余部分
-/// 只负责把 RGBA 浮点颜色缓冲交给它。
+/// 管理 SDL2 窗口、显示纹理和编辑器的 UI 后端。
 class Screen
 {
 public:
@@ -42,6 +41,10 @@ public:
 
     /// 轮询操作系统事件队列。窗口关闭和 ESC 键都会置位关闭标志。
     void PollEvents();
+
+    /// 为可见编辑器开始一帧，返回视口将要显示的渲染纹理。
+    /// 无窗口和命令行快照模式返回 nullptr。
+    SDL_Texture* BeginEditorFrame();
 
     bool ShouldClose() const;
     void RequestClose();
@@ -72,6 +75,7 @@ private:
     int width = 0;
     int height = 0;
     bool initialized = false;
+    bool editorInitialized = false;
     bool shouldClose = false;
     /// 是否已经把快照写盘（--snapshot 只写第一帧）。
     bool snapshotWritten = false;

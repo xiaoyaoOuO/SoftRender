@@ -1,5 +1,6 @@
 ﻿#include "World.h"
 
+#include "Editor/SceneEditor.h"
 #include "Material/Material.h"
 #include "Objects/Model.h"
 #include "Objects/Plane.h"
@@ -7,6 +8,7 @@
 #include "Texture/Environment.h"
 #include "Texture/Texture.h"
 #include "Utility/ObjLoader.h"
+#include "Utility/PathText.h"
 #include "Utility/Clipper.h"
 
 #include <algorithm>
@@ -20,6 +22,7 @@
 #include <span>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace WorldConfig
@@ -35,9 +38,7 @@ namespace WorldConfig
 
     // 要加载的模型（相对 assets 目录的路径，ObjLoader 会在多个搜索根下查找）。
     const char* const MARY_MODEL_PATH = "assets/mary/mary.obj";
-    const char* const CAR_MODEL_PATH = "assets/car/car.obj";
     const char* const SPHERE_MODEL_PATH = "assets/sphere/sphere.obj";
-    const char* const QIE_MODEL_PATH = "assets/gugugaga/gugugaga.obj";
     // 角色位置：放在场景正中间（x = 0，相机正前方 z = -5.2，画面水平居中）。
     // y = -1.704 让模型脚底（模型空间 y ≈ 0）落在 y ≈ -1.70 的地面上。
     const glm::vec4 MODEL_POSITION(0.0f, -1.704f, -5.2f, 1.0f);
@@ -149,10 +150,12 @@ World::~World()
 {
 }
 
-bool World::Initialize(const ScreenConfig& config, unsigned threadCount, const std::string& environmentDirectory,
-                       IblMode iblMode, SceneKind scene)
+bool World::Initialize(const ScreenConfig& config, const WorldSettings& settings)
 {
-    sceneKind = scene;
+    editor.reset();
+    sceneKind = settings.sceneKind;
+    this->iblMode = settings.iblMode;
+    environmentDirectory = settings.environmentDirectory;
 
     if (!screen.Initialize(config))
     {
@@ -161,11 +164,11 @@ bool World::Initialize(const ScreenConfig& config, unsigned threadCount, const s
 
     constexpr unsigned defaultThreadLimit = 12;
     const unsigned defaultThreadCount = std::clamp(std::thread::hardware_concurrency(), 1u, defaultThreadLimit);
-    const int threadError = workers.Start(threadCount == 0 ? defaultThreadCount : threadCount);
+    const int threadError = workers.Start(settings.threadCount == 0 ? defaultThreadCount : settings.threadCount);
     if (threadError != 0)
     {
         std::cerr << "World: failed to start pthread workers: " << std::strerror(threadError) << "\n";
-        if (threadCount != 0)
+        if (settings.threadCount != 0)
         {
             return false;
         }
@@ -175,42 +178,11 @@ bool World::Initialize(const ScreenConfig& config, unsigned threadCount, const s
     rasterizer.Resize(screen.GetWidth(), screen.GetHeight());
 
     // 投影矩阵取决于帧缓冲的宽高比，
+    camera = Camera();
     camera.SetAspectRatio(static_cast<float>(screen.GetWidth()) / static_cast<float>(screen.GetHeight()));
 
-    skyBackground = {};
-    environment.reset();
-    if (environmentDirectory != "off")
-    {
-        using Clock = std::chrono::steady_clock;
-        using Milliseconds = std::chrono::duration<double, std::milli>;
-        const auto start = Clock::now();
-        const std::string resolved = ObjLoader::ResolveAssetDirectory(environmentDirectory);
-        if (resolved.empty())
-        {
-            std::cerr << "World: environment directory '" << environmentDirectory << "' not found\n";
-        }
-        else
-        {
-            std::string warnings;
-            environment = Environment::Load(resolved, iblMode, warnings);
-            const auto loaded = Clock::now();
-            if (!warnings.empty())
-            {
-                std::cerr << "World: environment resources unavailable:" << warnings << '\n';
-            }
-            if (environment)
-            {
-                std::cout << "World: loaded environment '" << resolved << "' in "
-                          << Milliseconds(loaded - start).count() << " ms\n";
-            }
-            if (environment && environment->HasSky())
-            {
-                skyBackground.Update(*environment, camera.GetViewToWorldRotation(), camera.getProjectionMatrix(),
-                                     rasterizer.GetWidth(), rasterizer.GetHeight(), workers);
-                std::cout << "World: built first sky cache in " << Milliseconds(Clock::now() - loaded).count() << " ms\n";
-            }
-        }
-    }
+    std::string environmentDetails;
+    LoadEnvironment(environmentDirectory, false, environmentDetails);
 
     // --time：让动画从指定时刻开始（首帧旋转角 = 30°/s × startTime）。
     elapsedTime = startTimeSpecified ? startTime : 0.0f;
@@ -220,8 +192,75 @@ bool World::Initialize(const ScreenConfig& config, unsigned threadCount, const s
     baseWindowTitle = config.title;
 
     BuildScene();
+    if (!config.headless && config.snapshotPath.empty())
+    {
+        editor = std::make_unique<SceneEditor>();
+    }
     return true;
 }
+
+bool World::LoadEnvironment(const std::filesystem::path& directory, bool requireSky, std::string& details)
+{
+    details.clear();
+    if (directory == "off")
+    {
+        environment.reset();
+        environmentDirectory = "off";
+        skyBackground = {};
+        return true;
+    }
+
+    using Clock = std::chrono::steady_clock;
+    const auto start = Clock::now();
+    const std::filesystem::path resolved = ObjLoader::ResolveAssetDirectory(directory);
+    if (resolved.empty())
+    {
+        details = "Environment directory not found: " + PathText(directory);
+        std::cerr << "World: " << details << '\n';
+        return false;
+    }
+
+    auto loaded = Environment::Load(resolved, iblMode, details);
+    if (!details.empty())
+    {
+        std::cerr << "World: environment resources unavailable:" << details << '\n';
+    }
+    if (!loaded || (requireSky && !loaded->HasSky()))
+    {
+        return false;
+    }
+    environment = std::move(loaded);
+    environmentDirectory = resolved;
+    skyBackground = {};
+    std::cout << "World: loaded environment '" << PathText(resolved) << "' in "
+              << std::chrono::duration<double, std::milli>(Clock::now() - start).count() << " ms\n";
+    return true;
+}
+
+bool World::SwitchSkybox(const std::filesystem::path& directory, std::string& details)
+{
+    return LoadEnvironment(directory, true, details);
+}
+
+void World::AddModel(std::string name, std::shared_ptr<Model> model)
+{
+    // 用包围盒把不同单位的 OBJ 摆进当前相机画面，再由用户调整变换。
+    const glm::vec3 size = model->GetLocalBoundsSize();
+    const float extent = std::max({size.x, size.y, size.z});
+    const float uniformScale = extent > 0.0001f ? 2.0f / extent : 1.0f;
+    const glm::mat3 viewToWorld = camera.GetViewToWorldRotation();
+    const glm::vec3 target = camera.GetPosition() + viewToWorld * glm::vec3(0.0f, 0.0f, -5.0f);
+    model->SetScale(glm::vec3(uniformScale));
+    model->SetPosition(glm::vec4(target - model->GetLocalBoundsCenter() * uniformScale, 1.0f));
+    objects.push_back({std::move(name), std::move(model)});
+}
+
+void World::RemoveObject(const Object& object)
+{
+    std::erase_if(objects, [&object](const SceneObject& entry) { return entry.object.get() == &object; });
+}
+
+
 
 void World::Run()
 {
@@ -314,12 +353,10 @@ void World::Tick(float deltaTime)
     }
     firstTick = false;
 
-    // 角色绕自身 Y 轴缓慢旋转（--time 决定起始角度）。阴影贴图每帧重建，
-    // 所以地面上的阴影会跟随角色一起旋转。
-    if (characterObject != nullptr)
+    if (editor)
     {
-        characterObject->SetRotation(
-            glm::vec3(0.0f, WorldConfig::ROTATION_SPEED_DEGREES * elapsedTime, 0.0f));
+        SDL_Texture* frameTexture = screen.BeginEditorFrame();
+        editor->Draw(*this, frameTexture, rasterizer.GetWidth(), rasterizer.GetHeight());
     }
 
     PrepareTriangles();
@@ -351,8 +388,9 @@ void World::PrepareTriangles()
     ndcTriangles.clear();
 
     const glm::mat4 viewProjectionMatrix = camera.getProjectionMatrix() * camera.getViewMatrix();
-    for (const auto& object : objects)
+    for (const auto& entry : objects)
     {
+        const auto& object = entry.object;
         object->GetWorldTriangles(objectTriangles, &workers);
         if (object->CastsShadow())
         {
@@ -455,7 +493,7 @@ void World::BuildScene()
         model->SetPosition(position);
         model->SetRotation(baseRotation);
         model->SetScale(scale);
-        objects.push_back(model);
+        objects.push_back({label, model});
 
         const ObjMesh& mesh = model->GetMesh();
         std::cout << "World: loaded " << label << " '" << mesh.name << "' from " << path << " ("
@@ -472,23 +510,13 @@ void World::BuildScene()
     };
 
     // 角色模型：放在场景正中间，是场景主体；加载失败时回退到测试三角形。
-    characterObject = addModel(WorldConfig::MARY_MODEL_PATH, "car model", WorldConfig::MODEL_POSITION,
+    auto characterObject = addModel(WorldConfig::MARY_MODEL_PATH, "Mary", WorldConfig::MODEL_POSITION,
                                glm::vec3(0.0f), WorldConfig::MODEL_SCALE);
 
     auto plane = std::make_shared<Plane>(WorldConfig::PLANE_COLOR);
     plane->SetPosition(WorldConfig::PLANE_POSITION);
     plane->SetScale(WorldConfig::PLANE_SCALE);
-    objects.push_back(std::move(plane));
-    if (characterObject == nullptr)
-    {
-        // 回退：原来的彩色三角形，保证窗口里仍然有可见内容。
-        auto triangle = std::make_shared<Triangle>(
-            Vertex(glm::vec4(0.0f, 1.0f, 0.0f, 1.0f), glm::vec3(0.0f, 0.0f, 1.0f), glm::vec2(0.5f, 1.0f), Color(255, 0, 0, 255)),
-            Vertex(glm::vec4(-1.0f, -0.7f, 0.0f, 1.0f), glm::vec3(0.0f, 0.0f, 1.0f), glm::vec2(0.0f, 0.0f), Color(0, 255, 0, 255)),
-            Vertex(glm::vec4(1.0f, -0.7f, 0.0f, 1.0f), glm::vec3(0.0f, 0.0f, 1.0f), glm::vec2(1.0f, 0.0f), Color(0, 0, 255, 255)));
-        triangle->SetPosition(glm::vec4(0.0f, 0.0f, -3.0f, 1.0f));
-        objects.push_back(triangle);
-    }
+    objects.push_back({"Ground", std::move(plane)});
 
     // 主光：平行光。所有几何都投/接阴影，阴影贴图由 ShaderPass 生成。
     Light sunLight;
@@ -564,7 +592,8 @@ void World::BuildIblGridScene()
                 -viewDepth);
             sphere->SetPosition(glm::vec4(cameraBasis * gridPosition, 1.0f));
             sphere->SetScale(glm::vec3(WorldConfig::GRID_SPHERE_RADIUS));
-            objects.push_back(std::move(sphere));
+            objects.push_back({"Sphere " + std::to_string(row * WorldConfig::GRID_COLUMNS + column + 1),
+                               std::move(sphere)});
         }
     }
 

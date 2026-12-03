@@ -21,6 +21,8 @@ add_executable(SoftRender
     Src/Camera/Camera.cpp
     Src/Color/Color.cpp
     Src/Color/Srgb.cpp
+    Src/Editor/AssetCatalog.cpp
+    Src/Editor/SceneEditor.cpp
     Src/Fragment/Fragment.cpp
     Src/Material/Material.cpp
     Src/Objects/Light.cpp
@@ -127,6 +129,22 @@ endif()
 target_include_directories(SoftRender PRIVATE "${SDL2_INCLUDE_DIR}")
 target_link_libraries(SoftRender PRIVATE "${SDL2_LIBRARY}")
 message(STATUS "SDL2: ${SDL2_INCLUDE_DIR} / ${SDL2_LIBRARY}")
+
+# Dear ImGui 使用现有的 SDL2 窗口和 renderer，CPU 渲染管线无需依赖 UI。
+add_library(soft_render_imgui STATIC
+    third_party/imgui/imgui.cpp
+    third_party/imgui/imgui_draw.cpp
+    third_party/imgui/imgui_tables.cpp
+    third_party/imgui/imgui_widgets.cpp
+    third_party/imgui/backends/imgui_impl_sdl2.cpp
+    third_party/imgui/backends/imgui_impl_sdlrenderer2.cpp
+)
+target_include_directories(soft_render_imgui SYSTEM PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui"
+)
+target_include_directories(soft_render_imgui PRIVATE "${SDL2_INCLUDE_DIR}")
+target_link_libraries(soft_render_imgui PRIVATE "${SDL2_LIBRARY}")
+target_link_libraries(SoftRender PRIVATE soft_render_imgui)
 
 # 程序自己提供普通的 main()；不要让 SDL2main 改写入口点。
 target_compile_definitions(SoftRender PRIVATE SDL_MAIN_HANDLED)

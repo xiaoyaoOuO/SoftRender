@@ -1,9 +1,10 @@
-#include "World.h"
+﻿#include "World.h"
 
 #include "Material/Material.h"
 #include "Objects/Model.h"
 #include "Objects/Plane.h"
 #include "Objects/Triangle.h"
+#include "Texture/Environment.h"
 #include "Texture/Texture.h"
 #include "Utility/ObjLoader.h"
 #include "Utility/Clipper.h"
@@ -11,10 +12,12 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <iostream>
+#include <span>
 #include <string>
 #include <thread>
 #include <vector>
@@ -31,8 +34,10 @@ namespace WorldConfig
     const Color BACKGROUND_COLOR = Color::Black;
 
     // 要加载的模型（相对 assets 目录的路径，ObjLoader 会在多个搜索根下查找）。
-    const char* const MODEL_PATH = "assets/mary/mary.obj";
-
+    const char* const MARY_MODEL_PATH = "assets/mary/mary.obj";
+    const char* const CAR_MODEL_PATH = "assets/car/car.obj";
+    const char* const SPHERE_MODEL_PATH = "assets/sphere/sphere.obj";
+    const char* const QIE_MODEL_PATH = "assets/gugugaga/gugugaga.obj";
     // 角色位置：放在场景正中间（x = 0，相机正前方 z = -5.2，画面水平居中）。
     // y = -1.704 让模型脚底（模型空间 y ≈ 0）落在 y ≈ -1.70 的地面上。
     const glm::vec4 MODEL_POSITION(0.0f, -1.704f, -5.2f, 1.0f);
@@ -50,6 +55,28 @@ namespace WorldConfig
     // 这样角色正面受光，阴影投在她的右后方地面上，不会被角色自己挡住。
     const glm::vec3 SUN_LIGHT_DIRECTION(0.55f, -1.0f, -0.45f);
     constexpr float SUN_LIGHT_INTENSITY = 1.0f;
+
+    // ---------------------------------------------------------------------
+    // IBL 粗糙度球阵（--scene iblgrid）
+    // 与参考图一致：8 列 3 行，同一列的球只差在相机里的相对位置，粗糙度
+    // 从左到右由 0 递增到 1（镜面 -> 完全模糊），球阵之外的背景就是环境天空盒。
+    // ---------------------------------------------------------------------
+    constexpr int GRID_COLUMNS = 8;
+    constexpr int GRID_ROWS = 3;
+    // 球是单位球（半径 1），相邻球心间距略大于直径，留出与参考图相近的缝隙。
+    constexpr float GRID_COLUMN_SPACING = 2.28f;
+    constexpr float GRID_ROW_SPACING = 2.40f;
+    constexpr float GRID_SPHERE_RADIUS = 1.0f;
+    // 球阵边缘到画面边缘留出的世界单位余量，避免最外圈的球贴边被裁掉。
+    constexpr float GRID_FRAME_MARGIN = 0.25f;
+    // 长焦（小 FOV）从远处拍摄：各列透视形变很小，和参考图的“平铺”观感一致。
+    constexpr float GRID_FOV_DEGREES = 20.0f;
+    // 整组球绕 Y 轴转到的朝向（度）。默认 Skybox 里朝 -X（negx）的一面被阳光照亮、
+    // 山体受光，镜面球上的高光对比比背光的 -Z 面明显得多，所以让相机朝这一面。
+    constexpr float GRID_YAW_DEGREES = 90.0f;
+    // 相机仰角（度）：略抬头，让环境的地平线落在画面下部（约七成高度），
+    // 背景以天空为主，和参考图的构图接近。
+    constexpr float GRID_PITCH_DEGREES = 5.0f;
 
     // 材质名可能包含非 ASCII（中文）字符：Windows 控制台默认按 GBK 解释 UTF-8 字节会乱码，
     // 因此只在名字是纯可打印 ASCII 时才原样打印，否则用占位符。
@@ -99,8 +126,15 @@ namespace WorldConfig
             else
             {
                 std::cout << "World: material[" << materialIndex << "] " << materialName
-                          << " (no map_Kd, use vertex color)" << std::endl;
+                          << " (no map_Kd)" << std::endl;
             }
+            std::cout<<"material Name: "<<materialName<<std::endl;
+            std::cout<<"Ambient: "<<material->GetAmbient().x<<","<<material->GetAmbient().y<<","<<material->GetAmbient().z<<std::endl;
+            std::cout<<"Diffuse: "<<material->GetDiffuse().x<<","<<material->GetDiffuse().y<<","<<material->GetDiffuse().z<<std::endl;
+            std::cout<<"Specular: "<<material->GetSpecular().x<<","<<material->GetSpecular().y<<","<<material->GetSpecular().z<<std::endl;
+            std::cout<<"Shininess: "<<material->GetShininess()<<std::endl;
+            std::cout<<"Roughness: "<<material->GetRoughness()<<", Metallic: "<<material->GetMetallic()<<std::endl;
+            std::cout<<"-------------------------"<<std::endl;
         }
         std::cout << "World: " << label << " textures loaded: " << texturedMaterialCount << "/"
                   << mesh.materials.size() << " materials" << std::endl;
@@ -115,8 +149,11 @@ World::~World()
 {
 }
 
-bool World::Initialize(const ScreenConfig& config, unsigned threadCount)
+bool World::Initialize(const ScreenConfig& config, unsigned threadCount, const std::string& environmentDirectory,
+                       IblMode iblMode, SceneKind scene)
 {
+    sceneKind = scene;
+
     if (!screen.Initialize(config))
     {
         return false;
@@ -139,6 +176,41 @@ bool World::Initialize(const ScreenConfig& config, unsigned threadCount)
 
     // 投影矩阵取决于帧缓冲的宽高比，
     camera.SetAspectRatio(static_cast<float>(screen.GetWidth()) / static_cast<float>(screen.GetHeight()));
+
+    skyBackground = {};
+    environment.reset();
+    if (environmentDirectory != "off")
+    {
+        using Clock = std::chrono::steady_clock;
+        using Milliseconds = std::chrono::duration<double, std::milli>;
+        const auto start = Clock::now();
+        const std::string resolved = ObjLoader::ResolveAssetDirectory(environmentDirectory);
+        if (resolved.empty())
+        {
+            std::cerr << "World: environment directory '" << environmentDirectory << "' not found\n";
+        }
+        else
+        {
+            std::string warnings;
+            environment = Environment::Load(resolved, iblMode, warnings);
+            const auto loaded = Clock::now();
+            if (!warnings.empty())
+            {
+                std::cerr << "World: environment resources unavailable:" << warnings << '\n';
+            }
+            if (environment)
+            {
+                std::cout << "World: loaded environment '" << resolved << "' in "
+                          << Milliseconds(loaded - start).count() << " ms\n";
+            }
+            if (environment && environment->HasSky())
+            {
+                skyBackground.Update(*environment, camera.GetViewToWorldRotation(), camera.getProjectionMatrix(),
+                                     rasterizer.GetWidth(), rasterizer.GetHeight(), workers);
+                std::cout << "World: built first sky cache in " << Milliseconds(Clock::now() - loaded).count() << " ms\n";
+            }
+        }
+    }
 
     // --time：让动画从指定时刻开始（首帧旋转角 = 30°/s × startTime）。
     elapsedTime = startTimeSpecified ? startTime : 0.0f;
@@ -256,11 +328,18 @@ void World::Tick(float deltaTime)
     shaderPass.GenerateShadowMaps(lights, shadowCasterTriangles);
 
     rasterizer.Rasterize(ndcTriangles, workers);
-    shaderPass.SetFXAAParameters(rasterizer.GetWidth(), rasterizer.GetHeight(),
-        rasterizer.dirtyMinX, rasterizer.dirtyMaxX, rasterizer.dirtyMinY, rasterizer.dirtyMaxY);
-
-    // 对各片元执行 Blinn-Phong 光照（平行光带 shadow map）并写回颜色缓冲。
-    shaderPass.HandleLight(rasterizer, lights, camera.GetPosition(), lightConfig, workers);
+    const int width = rasterizer.GetWidth();
+    const int height = rasterizer.GetHeight();
+    std::span<const glm::u8vec4> background;
+    if (environment && environment->HasSky())
+    {
+        background = skyBackground.Update(*environment, camera.GetViewToWorldRotation(),
+                                          camera.getProjectionMatrix(), width, height, workers);
+    }
+    shaderPass.SetFXAAParameters(width, height,
+        rasterizer.dirtyMinX, rasterizer.dirtyMaxX, rasterizer.dirtyMinY, rasterizer.dirtyMaxY, background);
+    const Environment* ibl = environment && environment->HasIbl() ? environment.get() : nullptr;
+    shaderPass.HandleLight(rasterizer, lights, camera.GetPosition(), lightConfig, workers, ibl);
 
     screen.Present(shaderPass.GetColorBuffer());
 }
@@ -354,6 +433,12 @@ void World::BuildScene()
     objects.clear();
     lights.clear();
 
+    if (sceneKind == SceneKind::IblGrid)
+    {
+        BuildIblGridScene();
+        return;
+    }
+
     // 加载一个模型并按「位置 / 初始朝向 / 缩放」摆进场景；失败时返回 nullptr。
     const auto addModel = [this](const char* path, const char* label, const glm::vec4& position,
                                  const glm::vec3& baseRotation, const glm::vec3& scale
@@ -387,8 +472,13 @@ void World::BuildScene()
     };
 
     // 角色模型：放在场景正中间，是场景主体；加载失败时回退到测试三角形。
-    characterObject = addModel(WorldConfig::MODEL_PATH, "character model", WorldConfig::MODEL_POSITION,
+    characterObject = addModel(WorldConfig::MARY_MODEL_PATH, "car model", WorldConfig::MODEL_POSITION,
                                glm::vec3(0.0f), WorldConfig::MODEL_SCALE);
+
+    auto plane = std::make_shared<Plane>(WorldConfig::PLANE_COLOR);
+    plane->SetPosition(WorldConfig::PLANE_POSITION);
+    plane->SetScale(WorldConfig::PLANE_SCALE);
+    objects.push_back(std::move(plane));
     if (characterObject == nullptr)
     {
         // 回退：原来的彩色三角形，保证窗口里仍然有可见内容。
@@ -400,14 +490,6 @@ void World::BuildScene()
         objects.push_back(triangle);
     }
 
-    // 地面：角色脚底的平面，用来接收角色投下的阴影。
-    auto groundPlane = std::make_shared<Plane>(WorldConfig::PLANE_COLOR);
-    groundPlane->SetPosition(WorldConfig::PLANE_POSITION);
-    groundPlane->SetScale(WorldConfig::PLANE_SCALE);
-    objects.push_back(groundPlane);
-    std::cout << "World: added ground plane " << WorldConfig::PLANE_SCALE.x << " x " << WorldConfig::PLANE_SCALE.z
-              << " at y = " << WorldConfig::PLANE_POSITION.y << std::endl;
-
     // 主光：平行光。所有几何都投/接阴影，阴影贴图由 ShaderPass 生成。
     Light sunLight;
     sunLight.setType(LightType::Directional);
@@ -417,5 +499,79 @@ void World::BuildScene()
     lights.push_back(sunLight);
 
     shadowCasterTriangles.reserve(objects.size() * 10000);
+    ndcTriangles.reserve(shadowCasterTriangles.capacity());
+}
+
+// IBL 展示场景：一颗颗同样的镜面球从左到右粗糙度由 0 递增到 1。
+// 场景里没有直接光，球表面只由环境贴图照明，所以画面就是“天空盒 + 24 个球”：
+// 左端的球像镜子一样映出环境细节，越往右预过滤层越模糊，最后只剩低频的明暗。
+void World::BuildIblGridScene()
+{
+    const float halfWidth =
+        0.5f * static_cast<float>(WorldConfig::GRID_COLUMNS - 1) * WorldConfig::GRID_COLUMN_SPACING +
+        WorldConfig::GRID_SPHERE_RADIUS;
+    const float halfHeight =
+        0.5f * static_cast<float>(WorldConfig::GRID_ROWS - 1) * WorldConfig::GRID_ROW_SPACING +
+        WorldConfig::GRID_SPHERE_RADIUS;
+
+    // 相机放在原点、朝 -Z 看；球阵挂在 -Z 方向上。距离同时满足水平/垂直取景：
+    // 宽屏时由宽度决定，窗口变窄时自动后退，保证最外圈的球始终完整。
+    const float aspectRatio = camera.GetAspectRatio();
+    const float tanHalfFovY = std::tan(glm::radians(WorldConfig::GRID_FOV_DEGREES) * 0.5f);
+    const float tanHalfFovX = tanHalfFovY * aspectRatio;
+    const float viewDepth =
+        std::max((halfWidth + WorldConfig::GRID_FRAME_MARGIN) / tanHalfFovX,
+                 (halfHeight + WorldConfig::GRID_FRAME_MARGIN) / tanHalfFovY);
+
+    // 长焦镜头：透视形变小，三行球看起来大小一致，接近参考图的平铺效果。
+    camera = Camera(glm::vec3(0.0f),
+                    glm::vec3(WorldConfig::GRID_PITCH_DEGREES, WorldConfig::GRID_YAW_DEGREES, 0.0f),
+                    WorldConfig::GRID_FOV_DEGREES, aspectRatio, 0.1f, 1000.0f);
+    // 球阵按相机自身的基向量摆放：向右、向上、向后各占一个轴，
+    // 这样抬头/转头时球阵仍然正对画面中心。
+    const glm::mat3 cameraBasis = camera.GetViewToWorldRotation();
+
+    objects.reserve(static_cast<std::size_t>(WorldConfig::GRID_COLUMNS) * WorldConfig::GRID_ROWS);
+    for (int row = 0; row < WorldConfig::GRID_ROWS; ++row)
+    {
+        for (int column = 0; column < WorldConfig::GRID_COLUMNS; ++column)
+        {
+            // 每颗球单独加载一份模型：材质是逐模型持有的，这样才能给每颗球
+            // 设置不同的 IBL 粗糙度（模型只有 4k 三角形，24 份的代价可以接受）。
+            auto sphere = std::make_shared<Model>();
+            std::string loadError;
+            if (!sphere->Load(WorldConfig::SPHERE_MODEL_PATH, &loadError))
+            {
+                std::cerr << "World: failed to load IBL sphere '" << WorldConfig::SPHERE_MODEL_PATH << "': "
+                          << loadError << std::endl;
+                return;
+            }
+
+            // 从左到右：0（镜面）-> 1（完全粗糙）。粗到细的层间插值是 Shade 内部完成的。
+            const float roughness =
+                static_cast<float>(column) / static_cast<float>(WorldConfig::GRID_COLUMNS - 1);
+            for (const auto& material : sphere->GetMesh().materials)
+            {
+                material->SetRoughness(roughness);
+                material->SetMetallic(1.0f); // 纯金属：没有漫反射，只有环境镜面反射。
+            }
+
+            const glm::vec3 gridPosition(
+                (static_cast<float>(column) - 0.5f * static_cast<float>(WorldConfig::GRID_COLUMNS - 1)) *
+                    WorldConfig::GRID_COLUMN_SPACING,
+                (0.5f * static_cast<float>(WorldConfig::GRID_ROWS - 1) - static_cast<float>(row)) *
+                    WorldConfig::GRID_ROW_SPACING,
+                -viewDepth);
+            sphere->SetPosition(glm::vec4(cameraBasis * gridPosition, 1.0f));
+            sphere->SetScale(glm::vec3(WorldConfig::GRID_SPHERE_RADIUS));
+            objects.push_back(std::move(sphere));
+        }
+    }
+
+    std::cout << "World: IBL roughness grid " << WorldConfig::GRID_COLUMNS << " x " << WorldConfig::GRID_ROWS
+              << ", roughness 0.00 -> 1.00 (left -> right), camera depth " << viewDepth << std::endl;
+
+    // 不添加任何直接光：球面完全由 IBL 照明，避免 Blinn-Phong 高光干扰对比。
+    shadowCasterTriangles.reserve(objects.size() * 4096);
     ndcTriangles.reserve(shadowCasterTriangles.capacity());
 }

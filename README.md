@@ -64,6 +64,9 @@ cmake --build --preset mingw64-release --target run
 | --- | --- |
 | `--width <px>` / `--height <px>` | 内部分辨率（默认 1280x720），窗口可自由拉伸缩放 |
 | `--threads <N>` | CPU 工作线程数，默认取逻辑处理器数与 12 中较小的值。传入 1 时在主线程渲染 |
+| `--environment <目录\|off>` | 指定环境资源目录，默认 `assets/cubemap/Skybox`。`off` 关闭天空盒和 IBL |
+| `--ibl <full\|diffuse\|specular\|off>` | 选择 IBL 分量，默认 `full`。`diffuse` 读取漫反射贴图，`specular` 读取镜面预过滤贴图和 BRDF LUT，`off` 只加载天空盒 |
+| `--scene <character\|iblgrid>` | 场景类型，默认 `character`（Mary、地面与平行光）。`iblgrid` 是 IBL 演示场景：3 行 8 列金属球，从左到右粗糙度 0 → 1，背景为环境天空盒 |
 | `--headless` | 使用 SDL 的 dummy 视频驱动，不弹窗（适合 CI / 无桌面环境） |
 | `--snapshot <file.ppm>` | 渲染第一帧并保存为二进制 PPM（P6），然后退出 |
 | `--time <seconds>` | 动画起始时刻（秒，≥0）：首帧旋转角 = 30°/s × time。用于确定性快照 |
@@ -91,6 +94,45 @@ python -c "from PIL import Image; Image.open('frame.ppm').save('frame.png')"
 > 所以从仓库根目录、`build/mingw64-release/bin`、甚至任意其他工作目录启动都能找到
 > `assets/mary/mary.obj`，不需要把资源复制到 exe 旁边。
 
+## IBL 环境光照
+
+环境目录的根目录存放天空盒六面 JPEG，IBL 资源分别存放在三个子目录。材质的 IBL 粗糙度来自 `.mtl` 的 `Pr`（缺省 `0`），也可以通过 `Material::SetRoughness` 调整。环境光强度默认为 `1.0`，平行光的 PCF 可见度只影响直接光。
+
+`assets/sphere/sphere.obj` 是验证 IBL 的镜面测试球：单位球（半径 1）、朝外平滑法线、`Ka 1`、`Pr 0`，配套 `sphere.mtl` 与 `tools/make_sphere.py`（可改分段数重新生成）。材质金属度沿用默认值 `1`，所以它就是一颗纯环境反射的铬球；`Ks 0` 保证直接光高光不会干扰观察。把它作为场景主体时，`MODEL_SCALE` 用 2、`MODEL_POSITION` 的 y 用 0 就能让球心落在画面中央、直径约占画面高度的一半。
+
+| 路径 | 内容 |
+| --- | --- |
+| `diffuse/irradiance.png` | 96×64 的漫反射辐照度贴图，每面 32×32 |
+| `specular/prefilter_0.png` 至 `prefilter_7.png` | 八张 GGX 镜面预过滤贴图，粗糙度随编号从 0 增到 1，每面边长从 128 降到 1 |
+| `brdf/lut.png` | 128×128 的 BRDF 查找贴图，红色通道存 A，绿色通道存 B，蓝色通道为 0 |
+
+立方体贴图的六面排成 3×2，上排从左到右为 `+X -X +Y`，下排为 `-Y +Z -Z`。PNG 保存 16 位线性 RGB，运行时直接读取通道值。漫反射和镜面反射按方向进行跨面双线性采样，镜面反射再按材质粗糙度在相邻编号的贴图之间插值。BRDF LUT 横轴为 `N·V`，纵轴为粗糙度。
+
+环境目录支持绝对路径和现有资产搜索规则。SoftRender 启动时按 `--ibl` 模式读取贴图，并在资源加载失败时继续使用可用的天空盒和 IBL 分量。镜面反射需要八张预过滤图和一张 BRDF LUT。
+
+`--scene iblgrid` 用测试球搭了一个粗糙度展示场景：同一颗球摆成 3 行 8 列，从左到右
+`Material::SetRoughness` 依次取 0、1/7、…、1，金属度固定为 1，且场景里不放任何直接光，
+所以球面只由环境贴图照明——左端是清晰的镜面反射，越往右预过滤层越模糊，右端接近
+方向无关的平均色。相机用 20° 长焦从远处拍摄，球心间距与画面留白按参考图的排布设置，
+背景就是同一个天空盒。截图：
+
+```powershell
+.\build\mingw64-release\bin\SoftRender.exe --headless --scene iblgrid `
+    --width 1920 --height 960 --threads 12 --time 0 --snapshot ibl_grid.ppm
+python -c "from PIL import Image; Image.open('ibl_grid.ppm').save('ibl_grid.png')"
+```
+
+烘焙需要 Python、NumPy 和 Pillow。将 `posx.jpg`、`negx.jpg`、`posy.jpg`、`negy.jpg`、`posz.jpg`、`negz.jpg` 放在同一目录，六面尺寸须一致且为正方形。旧版 `.ibl` 或 `.bin` 资源可用原始 JPEG 重新烘焙为 PNG。
+
+```powershell
+python tools/bake_ibl.py assets/cubemap/Skybox
+python tools/bake_ibl.py assets/cubemap/Skybox --check
+# 烘焙后可用 --environment assets/cubemap/GraceCathedral 切换环境
+python tools/bake_ibl.py assets/cubemap/GraceCathedral
+```
+
+`--check` 逐张校验 PNG 完整性和烘焙来源，任意一张贴图需要重烘时返回 1。更换天空盒源图后，请重新烘焙。
+
 ## 当前实现要点
 
 - **屏幕显示**：`Screen` 负责 SDL2 的窗口、渲染器和流式纹理；`Rasterizer` 只产出
@@ -99,7 +141,7 @@ python -c "from PIL import Image; Image.open('frame.ppm').save('frame.png')"
 - **OBJ 加载**：`ObjLoader` 解析 `.obj` 的 `v` / `vt` / `vn` / `f`（支持
   `v`、`v/vt`、`v//vn`、`v/vt/vn` 四种索引形式和负索引，多边形面做扇形三角化），
   以及 `usemtl` / `mtllib` / `o` / `g`；`.mtl` 解析 `newmtl` / `Ka` / `Kd` / `Ks` /
-  `Ns` / `map_Kd`。每个三角形同时记录一个材质下标（`triangleMaterialIndices`，与
+  `Ns` / `Pr` / `map_Kd`。每个三角形同时记录一个材质下标（`triangleMaterialIndices`，与
   `triangles` 等长），材质漫反射色 `Kd` 作为顶点色。模型空间包围盒会一并算出来。
 - **贴图与材质**：
   - `Texture2D`（`Include/Texture/Texture.h`）用 vendored `stb_image` 解码 PNG/JPG/…，
@@ -126,7 +168,7 @@ python -c "from PIL import Image; Image.open('frame.ppm').save('frame.png')"
   （x = 0、相机前方 z = -5.2，脚底 y ≈ -1.70），并绕 Y 轴缓慢旋转（30°/s；
   配合 `--time` 可确定性复现首帧角度）。角色脚底有一块 24x24 的地面 `Plane`
   （水平、法线 +Y，只接收阴影、不参与阴影投射），地面比相机视野大，视锥外的部分
-  由裁剪管线处理。光照只有一盏白色**平行光**（传播方向 (0.55, -1, -0.45)，即从左前
+  由裁剪管线处理。直接光是一盏白色**平行光**（传播方向 (0.55, -1, -0.45)，即从左前
   上方照下来），专门用于测试 shadow map。角色模型加载失败时回退到彩色测试三角形并
   在控制台报错；成功时打印模型的三角形数、包围盒以及每个材质的 `map_Kd`/贴图尺寸
   摘要，便于确认资源是否加载成功。

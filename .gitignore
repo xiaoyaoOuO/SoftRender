@@ -10,6 +10,8 @@ cmake-build-*/
 *.dll
 *.o
 *.obj
+# 资产目录里的 .obj 是模型文件，不是编译中间文件
+!assets/**/*.obj
 *.pdb
 *.ilk
 *.ppm
@@ -17,3 +19,7 @@ cmake-build-*/
 # IDE / 编辑器
 .vs/
 *.user
+
+.tmp/
+.vscode/
+assets/

@@ -1,4 +1,6 @@
 #include "Shader/ShaderPass.h"
+#include "Color/Srgb.h"
+#include "Texture/Environment.h"
 
 #include <algorithm>
 #include <cmath>
@@ -482,37 +484,53 @@ float ShaderPass::ComputeShadowFactor(const ShadowMap &shadowMap, const glm::vec
 }
 
 void ShaderPass::HandleLight(const Rasterizer& rasterizer, const std::vector<Light>& lights,
-    const glm::vec3& cameraPosition, const WorldLightConfig& lightConfig, PthreadPool& workers)
+    const glm::vec3& cameraPosition, const WorldLightConfig& lightConfig, PthreadPool& workers,
+    const Environment* environment)
 {
-    // 环境光与具体光源无关：颜色转成 [0, 1] 的浮点系数，整帧只需准备一次。
-    const glm::vec3& environmentColor = lightConfig.EnvironmentColor.getLinearColor();
-    const glm::vec3 environmentTerm = environmentColor * (lightConfig.K_Environment * lightConfig.EnvironmentIntensity);
-
-    workers.Run(rasterizer.GetFragmentBandCount(), [&](std::size_t band) {
-        ShadeFragments(rasterizer.GetFragments(band), lights, cameraPosition, lightConfig, environmentTerm);
-    });
+    // 调用方只在至少一个 IBL 分量可用时传入环境。
+    if (environment)
+    {
+        workers.Run(rasterizer.GetFragmentBandCount(), [&](std::size_t band) {
+            ShadeFragments<true>(rasterizer.GetFragments(band), lights, cameraPosition, lightConfig,
+                                  environment);
+        });
+    }
+    else
+    {
+        workers.Run(rasterizer.GetFragmentBandCount(), [&](std::size_t band) {
+            ShadeFragments<false>(rasterizer.GetFragments(band), lights, cameraPosition, lightConfig,
+                                  environment);
+        });
+    }
     ApplyAntiAliasing(workers);
 }
 
+template<bool UseIbl>
 void ShaderPass::ShadeFragments(const std::vector<std::pair<std::size_t, Fragment>>& fragments,
     const std::vector<Light>& lights, const glm::vec3& cameraPosition,
-    const WorldLightConfig& lightConfig, const glm::vec3& environmentTerm)
+    const WorldLightConfig& lightConfig, const Environment* environment)
 {
+    const glm::vec3 environmentTerm = environment ?  environment->EnvironmentColor.getLinearColor() * environment->EnvironmentIntensity : glm::vec3(0.0f);
     for (const std::pair<std::size_t, Fragment>& fragmentPair : fragments)
     {
         const std::size_t index = fragmentPair.first;
         const Fragment& fragment = fragmentPair.second;
 
-        // 材质基色 albedo = 顶点色（Kd tint）× 贴图采样：
-        // 有材质时交给 Material::ComputeAlbedo 合成（无贴图 / 贴图无效时退化为顶点色）
         const glm::vec3 vertexColor = fragment.getColor().getLinearColor();
         const Material* material = fragment.getMaterial();
-        const glm::vec3 albedo = (material != nullptr)
-                                     ? material->ComputeAlbedo(vertexColor, fragment.getUv(), fragment.getUvLod())
-                                     : vertexColor;
-
         const glm::vec3 position = glm::vec3(fragment.getWorldPosition());
-        glm::vec3 normal = glm::normalize(fragment.getWorldNormal());
+
+        // 材质基色 albedo = 顶点色（Kd tint）× 贴图采样
+        const glm::vec3 albedo = material ? material->ComputeAlbedo(fragment.getUv(), fragment.getUvLod())
+                              : vertexColor;
+        const glm::vec3 emissive = material ? material->ComputeEmissive(fragment.getUv(), fragment.getUvLod())
+                              : glm::vec3(0.0f);
+        const glm::vec3 specularColor = material ? material->ComputeSpecular(fragment.getUv(), fragment.getUvLod())
+                              : glm::vec3(1.0f);
+        const glm::vec3 ambientColor = material ? material->ComputeAmbient(fragment.getUv(), fragment.getUvLod())
+                              : glm::vec3(0.0f);
+        const float metallic    = material ? material->GetMetallic() : 0.0f;
+        const glm::vec3 normal  = glm::normalize(fragment.getWorldNormal());
         const glm::vec3 viewDir = glm::normalize(cameraPosition - position);
 
         // 环境光只加一次（不放在光源循环里）。
@@ -561,15 +579,22 @@ void ShaderPass::ShadeFragments(const std::vector<std::pair<std::size_t, Fragmen
             // Blinn-Phong 镜面反射（保持纯光源颜色，不乘 albedo，与旧管线及方案一致）。
             glm::vec3 halfVector = glm::normalize(lightDir + viewDir);
 
-            const float specularFactor = std::pow(std::max(glm::dot(normal, halfVector), 0.0f), 64.0f);
-            specularTerm += lightColor * (specularFactor * attenuation * lightConfig.K_Specular * visibility);
+            // Plane / Triangle 等纯顶点色物体没有 Material；它们仍可使用默认高光指数。
+            const float shininess = material ? material->GetShininess() : 64.0f;
+            const float specularFactor = std::pow(std::max(glm::dot(normal, halfVector), 0.0f), shininess);
+            specularTerm += specularColor * lightColor * (specularFactor * attenuation * lightConfig.K_Specular * visibility);
         }
 
-        const glm::vec3 ambientTerm = albedo * environmentTerm;
-        const glm::vec3 result = glm::clamp(ambientTerm + diffuseTerm + specularTerm, 0.0f, 1.0f);
-        // 颜色缓冲存的是 u8vec4，最后统一转回 Color（alpha = 255）。
-        const Color finalColor(result, 1.f);
-        colorBuffer[index] = finalColor.getPixelColor(ColorFormat::RGBA8888);
+        glm::vec3 ambientTerm(0.0f);
+        if constexpr (UseIbl)
+        {
+            const float roughness = material ? material->GetRoughness() : Material::DefaultIblRoughness;
+            ambientTerm = environment->Shade(normal, viewDir, roughness, ambientColor, metallic) * lightConfig.IblIntensity;
+        }else
+        {
+            ambientTerm = ambientColor * environmentTerm;
+        }
+        colorBuffer[index] = Srgb::EncodePixel(ambientTerm + diffuseTerm + specularTerm + emissive);
     }
 }
 
@@ -703,7 +728,8 @@ void ShaderPass::ApplyAntiAliasing(PthreadPool& workers)
     });
 }
 
-void ShaderPass::SetFXAAParameters(int width, int height, int dirtyMinX, int dirtyMaxX, int dirtyMinY, int dirtyMaxY)
+void ShaderPass::SetFXAAParameters(int width, int height, int dirtyMinX, int dirtyMaxX, int dirtyMinY, int dirtyMaxY,
+                                   std::span<const glm::u8vec4> background)
 {
     const std::size_t pixelCount = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
     if(this->width != width || this->height != height)
@@ -717,5 +743,12 @@ void ShaderPass::SetFXAAParameters(int width, int height, int dirtyMinX, int dir
     this->dirtyMaxX = dirtyMaxX;
     this->dirtyMinY = dirtyMinY;
     this->dirtyMaxY = dirtyMaxY;
-    colorBuffer.assign(pixelCount, glm::u8vec4(0, 0, 0, 255));
+    if (background.size() == pixelCount)
+    {
+        colorBuffer.assign(background.begin(), background.end());
+    }
+    else
+    {
+        colorBuffer.assign(pixelCount, glm::u8vec4(0, 0, 0, 255));
+    }
 }

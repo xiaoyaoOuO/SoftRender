@@ -1,4 +1,5 @@
 #include "Texture/Texture.h"
+#include "Color/Srgb.h"
 
 #include <algorithm>
 #include <cmath>
@@ -66,84 +67,41 @@ bool Texture2D::LoadFromFile(const std::string& path, std::string* error)
     return true;
 }
 
-glm::vec3 Texture2D::Fetch(const MipLevel& level, int x, int y) const
+glm::vec3 Texture2D::FetchLinear(const MipLevel& level, int x, int y) const
 {
-    // clamp 寻址：uv 越界时退化为边界纹素（本资产 UV 全在 [0,1]，不需要 repeat）。
-    x = std::clamp(x, 0, level.width - 1);
-    y = std::clamp(y, 0, level.height - 1);
-    const std::size_t index =
-        (static_cast<std::size_t>(y) * static_cast<std::size_t>(level.width) +
-         static_cast<std::size_t>(x)) * 3u;
-    return glm::vec3(level.pixels[index + 0], level.pixels[index + 1], level.pixels[index + 2]) / 255.0f;
+    const std::size_t index = static_cast<std::size_t>(y) * level.width + x;
+    if (!level.linearPixels.empty())
+    {
+        return level.linearPixels[index];
+    }
+    const std::uint8_t* rgb = level.pixels.data() + index * 3;
+    return glm::vec3(Srgb::Decode(rgb[0]), Srgb::Decode(rgb[1]), Srgb::Decode(rgb[2]));
 }
 
-glm::vec3 Texture2D::SampleLevel(int level, const glm::vec2& uv) const
+glm::vec3 Texture2D::SampleLinearLevel(int level, const glm::vec2& uv) const
 {
-    if (!IsValid())
-    {
-        return glm::vec3(1.0f, 0.0f, 1.0f); // 无效贴图 → 洋红，便于一眼看出“贴图没加载上”
-    }
-
-    level = std::clamp(level, 0, static_cast<int>(mipLevels.size()) - 1);
-    const MipLevel& mip = mipLevels[static_cast<std::size_t>(level)];
-
-    // uv 约定：v = 0 指向图像顶部行（方向已在 ObjLoader 统一处理，这里不再翻转）。
-    const float u = glm::clamp(uv.x, 0.0f, 1.0f);
-    const float v = glm::clamp(uv.y, 0.0f, 1.0f);
-
-    // 半纹素偏移：纹素中心在 (i + 0.5) / size，保证 u=0/v=0 落在第一个纹素中心。
-    const float x = u * static_cast<float>(mip.width) - 0.5f;
-    const float y = v * static_cast<float>(mip.height) - 0.5f;
-
-    const int x0 = static_cast<int>(std::floor(x));
-    const int y0 = static_cast<int>(std::floor(y));
-    const float fx = x - static_cast<float>(x0);
-    const float fy = y - static_cast<float>(y0);
-
-    // 内点快速路径：绝大多数字节都落在纹理内部，省掉四次 clamp 与边界检查。
-    if (x0 >= 0 && y0 >= 0 && x0 + 1 < mip.width && y0 + 1 < mip.height)
-    {
-        const std::size_t rowStride = static_cast<std::size_t>(mip.width) * 3u;
-        const std::uint8_t* row0 =
-            mip.pixels.data() + static_cast<std::size_t>(y0) * rowStride + static_cast<std::size_t>(x0) * 3u;
-        const std::uint8_t* row1 = row0 + rowStride;
-        const glm::vec3 c00(row0[0], row0[1], row0[2]);
-        const glm::vec3 c10(row0[3], row0[4], row0[5]);
-        const glm::vec3 c01(row1[0], row1[1], row1[2]);
-        const glm::vec3 c11(row1[3], row1[4], row1[5]);
-        return glm::mix(glm::mix(c00, c10, fx), glm::mix(c01, c11, fx), fy) / 255.0f;
-    }
-
-    // 边界像素：走带 clamp 的慢路径（边界纹素重复）。
-    const glm::vec3 c00 = Fetch(mip, x0, y0);
-    const glm::vec3 c10 = Fetch(mip, x0 + 1, y0);
-    const glm::vec3 c01 = Fetch(mip, x0, y0 + 1);
-    const glm::vec3 c11 = Fetch(mip, x0 + 1, y0 + 1);
-
-    return glm::mix(glm::mix(c00, c10, fx), glm::mix(c01, c11, fx), fy);
+    const MipLevel& mip = mipLevels[level];
+    const glm::vec2 size(mip.width, mip.height);
+    const glm::vec2 pixel = glm::clamp(uv * size - 0.5f, glm::vec2(0.0f), size - 1.0f);
+    const glm::ivec2 low(pixel);
+    const glm::ivec2 high = glm::min(low + 1, glm::ivec2(mip.width - 1, mip.height - 1));
+    const glm::vec2 t = pixel - glm::vec2(low);
+    return glm::mix(glm::mix(FetchLinear(mip, low.x, low.y), FetchLinear(mip, high.x, low.y), t.x),
+                    glm::mix(FetchLinear(mip, low.x, high.y), FetchLinear(mip, high.x, high.y), t.x), t.y);
 }
 
-glm::vec3 Texture2D::Sample(const glm::vec2& uv, float lod) const
+glm::vec3 Texture2D::SampleLinear(const glm::vec2& uv, float lod) const
 {
     if (!IsValid())
     {
         return glm::vec3(1.0f, 0.0f, 1.0f);
     }
-
     const int lastLevel = static_cast<int>(mipLevels.size()) - 1;
-    // 放大（lod < 0）用 level 0；超出 mip 链尾部用最模糊的一级（1x1）。
     const float clampedLod = std::clamp(lod, 0.0f, static_cast<float>(lastLevel));
-    const int level0 = static_cast<int>(std::floor(clampedLod));
-    const float frac = clampedLod - static_cast<float>(level0);
-
-    const glm::vec3 color0 = SampleLevel(level0, uv);
-    if (frac <= 0.0f || level0 >= lastLevel)
-    {
-        return color0;
-    }
-    // 三线性：在相邻两级 mip 的双线性结果之间按 lod 的小数部分线性插值。
-    const glm::vec3 color1 = SampleLevel(level0 + 1, uv);
-    return glm::mix(color0, color1, frac);
+    const int level = static_cast<int>(clampedLod);
+    const float fraction = clampedLod - level;
+    const glm::vec3 base = SampleLinearLevel(level, uv);
+    return fraction > 0.0f ? glm::mix(base, SampleLinearLevel(level + 1, uv), fraction) : base;
 }
 
 void Texture2D::BuildMipChain()
@@ -157,6 +115,7 @@ void Texture2D::BuildMipChain()
         next.width = std::max(1, source.width / 2);
         next.height = std::max(1, source.height / 2);
         next.pixels.assign(static_cast<std::size_t>(next.width) * static_cast<std::size_t>(next.height) * 3u, 0);
+        next.linearPixels.resize(static_cast<std::size_t>(next.width) * next.height);
 
         for (int y = 0; y < next.height; ++y)
         {
@@ -188,20 +147,13 @@ void Texture2D::BuildMipChain()
                     next.pixels[destinationIndex + static_cast<std::size_t>(channel)] =
                         static_cast<std::uint8_t>((sum + 2u) / 4u);
                 }
+                next.linearPixels[destinationIndex / 3] =
+                    (FetchLinear(source, sx0, sy0) + FetchLinear(source, sx1, sy0) +
+                     FetchLinear(source, sx0, sy1) + FetchLinear(source, sx1, sy1)) * 0.25f;
             }
         }
         mipLevels.push_back(std::move(next));
     }
-}
-
-std::size_t Texture2D::GetByteSize() const
-{
-    std::size_t total = 0;
-    for (const MipLevel& level : mipLevels)
-    {
-        total += level.pixels.size();
-    }
-    return total;
 }
 
 void Texture2D::Reset()

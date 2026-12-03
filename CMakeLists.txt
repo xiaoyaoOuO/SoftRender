@@ -20,6 +20,7 @@ add_executable(SoftRender
     Src/World.cpp
     Src/Camera/Camera.cpp
     Src/Color/Color.cpp
+    Src/Color/Srgb.cpp
     Src/Fragment/Fragment.cpp
     Src/Material/Material.cpp
     Src/Objects/Light.cpp
@@ -31,11 +32,13 @@ add_executable(SoftRender
     Src/Rasterizer/Rasterizer.cpp
     Src/Screen/Screen.cpp
     Src/Texture/Texture.cpp
+    Src/Texture/Environment.cpp
     Src/Utility/ObjLoader.cpp
     Src/Utility/PthreadPool.cpp
     Src/Utility/StbImageImpl.cpp
     Src/Vertex/Vertex.cpp
     Src/Shader/ShaderPass.cpp
+    Src/Shader/SkyBackground.cpp
 )
 
 target_include_directories(SoftRender PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Include")

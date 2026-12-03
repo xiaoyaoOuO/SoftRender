@@ -1,5 +1,7 @@
 #include "Material/Material.h"
 
+#include <algorithm>
+#include <cmath>
 #include <utility>
 
 #include "Texture/Texture.h"
@@ -7,6 +9,17 @@
 Material::Material(const std::string& materialName)
     : name(materialName)
 {
+}
+
+void Material::SetRoughness(float roughness)
+{
+    Roughness = std::isnan(roughness) ? DefaultIblRoughness : std::clamp(roughness, 0.0f, 1.0f);
+}
+
+void Material::SetMetallic(float metallic)
+{
+    // 金属度约束在 [0, 1]：NaN / 越界值会让 IBL 的金属-电介质混合失去意义。
+    Metallic = std::isnan(metallic) ? 1.0f : std::clamp(metallic, 0.0f, 1.0f);
 }
 
 void Material::SetDiffuseTexture(std::shared_ptr<Texture2D> texture)
@@ -25,16 +38,29 @@ bool Material::HasDiffuseTexture() const
     return diffuseTexture != nullptr && diffuseTexture->IsValid();
 }
 
-glm::vec3 Material::ComputeAlbedo(const glm::vec3& vertexColor, const glm::vec2& uv, float uvLod) const
+//这个也是Linear的，后续考虑把两个函数进行合并
+glm::vec3 Material::ComputeAlbedo(const glm::vec2& uv, float uvLod) const
 {
-    // 无贴图 / 贴图无效时退化为顶点色（Kd tint），保持旧管线行为。
-    if (!HasDiffuseTexture())
-    {
-        return vertexColor;
-    }
-    // 有贴图时逐通道相乘：顶点色可以当作 tint，贴图提供细节。
-    // uvLod > 0 时走 mip 三线性采样，避免贴图缩小时出现闪烁/摩尔纹。
-    return vertexColor * diffuseTexture->Sample(uv, uvLod);
+    const glm::vec3 kd = glm::clamp(diffuse, 0.0f, 1.0f);
+    return HasDiffuseTexture() ? kd * diffuseTexture->SampleLinear(uv, uvLod) : kd;
+}
+
+glm::vec3 Material::ComputeAmbient(const glm::vec2& uv, float uvLod) const
+{
+    const glm::vec3 ka = glm::clamp(ambient, 0.0f, 1.0f);
+    return HasDiffuseTexture() ? ka * diffuseTexture->SampleLinear(uv, uvLod) : ka;
+}
+
+glm::vec3 Material::ComputeSpecular(const glm::vec2 &uv, float uvLod) const
+{
+    const glm::vec3 ks = glm::clamp(specular, 0.0f, 1.0f);
+    return HasDiffuseTexture() ? ks * diffuseTexture->SampleLinear(uv, uvLod) : ks;
+}
+
+glm::vec3 Material::ComputeEmissive(const glm::vec2 &uv, float uvLod) const
+{
+    const glm::vec3 ke = glm::clamp(emissive, 0.0f, 1.0f);
+    return HasDiffuseTexture() ? ke * diffuseTexture->SampleLinear(uv, uvLod) : ke;
 }
 
 Color Material::ToVertexColor() const

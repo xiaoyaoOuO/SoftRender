@@ -15,6 +15,8 @@ class Texture2D;
 class Material
 {
 public:
+    static constexpr float DefaultIblRoughness = 0.0;
+
     Material() = default;
     explicit Material(const std::string& name);
 
@@ -24,12 +26,18 @@ public:
     const glm::vec3& GetAmbient() const { return ambient; }   // Ka
     const glm::vec3& GetDiffuse() const { return diffuse; }   // Kd
     const glm::vec3& GetSpecular() const { return specular; } // Ks
+    const glm::vec3& GetEmissive() const { return emissive; } // Ke
     float GetShininess() const { return shininess; }          // Ns
+    float GetRoughness() const { return Roughness; }
+    float GetMetallic()  const { return Metallic; }
 
     void SetAmbient(const glm::vec3& newAmbient) { ambient = newAmbient; }
     void SetDiffuse(const glm::vec3& newDiffuse) { diffuse = newDiffuse; }
     void SetSpecular(const glm::vec3& newSpecular) { specular = newSpecular; }
+    void SetEmissive(const glm::vec3& newEmissive) { emissive = newEmissive; }
     void SetShininess(float newShininess) { shininess = newShininess; }
+    void SetRoughness(float roughness);
+    void SetMetallic(float metallic);
 
     // map_Kd 的原始声明（相对 .mtl 的路径），保留用于日志 / 调试；空 = 没有贴图声明。
     const std::string& GetDiffuseTexturePath() const { return diffuseTexturePath; }
@@ -42,7 +50,13 @@ public:
     bool HasDiffuseTexture() const;
 
     // 漫反射基色 albedo
-    glm::vec3 ComputeAlbedo(const glm::vec3& vertexColor, const glm::vec2& uv, float uvLod = 0.0f) const;
+    glm::vec3 ComputeAlbedo(const glm::vec2& uv, float uvLod = 0.0f) const;
+    // 高光颜色 specularColor
+    glm::vec3 ComputeSpecular(const glm::vec2& uv, float uvLod = 0.0f) const;
+    // 自发光颜色 emissiveColor
+    glm::vec3 ComputeEmissive(const glm::vec2& uv, float uvLod = 0.0f) const;
+    // 环境光颜色 ambientColor
+    glm::vec3 ComputeAmbient(const glm::vec2& uv, float uvLod = 0.0f) const;
 
     // Kd -> 顶点色，量级是 [0, 1]。
     Color ToVertexColor() const;
@@ -51,8 +65,11 @@ private:
     std::string name;
     glm::vec3 ambient{1.0f, 1.0f, 1.0f};  // Ka
     glm::vec3 diffuse{1.0f, 1.0f, 1.0f};  // Kd
-    glm::vec3 specular{0.0f, 0.0f, 0.0f}; // Ks
-    float shininess = 1.0f;               // Ns
+    glm::vec3 specular{1.0f, 1.0f, 1.0f}; // Ks
+    glm::vec3 emissive{0.0f, 0.0f, 0.0f}; // Ke
+    float shininess = 64.0f;               // Ns
+    float Roughness = DefaultIblRoughness; //粗糙度
+    float Metallic  = 1.0f;                //金属度
     std::string diffuseTexturePath;       // map_Kd 原始声明
     std::shared_ptr<Texture2D> diffuseTexture; // 解码后的贴图；空 = 无贴图或加载失败
 };

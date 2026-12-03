@@ -50,8 +50,9 @@ public:
 
     // 把资产相对路径解析成磁盘上的真实路径；找不到时返回空字符串。
     static std::string ResolveAssetPath(const std::string& path);
+    static std::string ResolveAssetDirectory(const std::string& path);
 
-    // 追加一个资产搜索根（例如可执行文件所在目录），供 ResolveAssetPath 使用。
+    // 追加一个资产搜索根（例如可执行文件所在目录），供文件和目录查找使用。
     static void AddSearchRoot(const std::string& directory);
     static void ClearSearchRoots();
 };

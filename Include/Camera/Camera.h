@@ -21,6 +21,7 @@ public:
 
     glm::mat4 getViewMatrix() const;
     glm::mat4 getProjectionMatrix() const;
+    glm::mat3 GetViewToWorldRotation() const;
 
     void SetPosition(const glm::vec3& newPosition);
     const glm::vec3& GetPosition() const;

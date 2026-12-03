@@ -25,6 +25,12 @@ void PrintUsage(const char* executable)
         << "  --width <pixels>     Framebuffer width  (default: 1280)\n"
         << "  --height <pixels>    Framebuffer height (default: 720)\n"
         << "  --threads <count>    CPU worker count (default: auto; 1 runs on the main thread)\n"
+        << "  --environment <dir|off>  Environment asset directory (default: "
+        << World::DefaultEnvironmentDirectory << ")\n"
+        << "  --ibl <full|diffuse|specular|off>  IBL components to load (default: full)\n"
+        << "  --scene <character|iblgrid>  Scene to build (default: character).\n"
+        << "                       iblgrid renders 3x8 metal spheres with roughness 0 -> 1\n"
+        << "                       (left -> right) against the environment, for IBL inspection\n"
         << "  --headless           Use SDL's dummy video driver (no window)\n"
         << "  --snapshot <file>    Render the first frame to a binary PPM file, then exit\n"
         << "  --benchmark <frames> Render N frames headless, print average ms/frame, then exit\n"
@@ -79,6 +85,9 @@ int main(int argc, char** argv)
     bool benchmarkRequested = false;
     int benchmarkFrames = 0;
     unsigned threadCount = 0;
+    std::string environmentDirectory = World::DefaultEnvironmentDirectory;
+    IblMode iblMode = IblMode::Full;
+    SceneKind sceneKind = SceneKind::Character;
 
     // --time：动画起始时刻（秒），用于确定性快照。
     float startTime = 0.0f;
@@ -103,6 +112,57 @@ int main(int argc, char** argv)
             if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() || threadCount == 0)
             {
                 std::cerr << "Invalid thread count: '" << value << "' (expected a positive integer)\n";
+                return 1;
+            }
+        }
+        else if (argument == "--environment")
+        {
+            if (i + 1 >= argc || std::string_view(argv[i + 1]).starts_with("--") || argv[i + 1][0] == '\0')
+            {
+                std::cerr << "Missing directory or 'off' for --environment\n";
+                return 1;
+            }
+            environmentDirectory = argv[++i];
+        }
+        else if (argument == "--ibl")
+        {
+            const std::string_view mode = i + 1 < argc ? argv[++i] : "";
+            if (mode == "full")
+            {
+                iblMode = IblMode::Full;
+            }
+            else if (mode == "diffuse")
+            {
+                iblMode = IblMode::Diffuse;
+            }
+            else if (mode == "specular")
+            {
+                iblMode = IblMode::Specular;
+            }
+            else if (mode == "off")
+            {
+                iblMode = IblMode::Off;
+            }
+            else
+            {
+                std::cerr << "Invalid --ibl mode (expected full, diffuse, specular, or off)\n";
+                return 1;
+            }
+        }
+        else if (argument == "--scene")
+        {
+            const std::string_view scene = i + 1 < argc ? argv[++i] : "";
+            if (scene == "character")
+            {
+                sceneKind = SceneKind::Character;
+            }
+            else if (scene == "iblgrid")
+            {
+                sceneKind = SceneKind::IblGrid;
+            }
+            else
+            {
+                std::cerr << "Invalid --scene value (expected character or iblgrid)\n";
                 return 1;
             }
         }
@@ -179,7 +239,7 @@ int main(int argc, char** argv)
         world.SetStartTime(startTime);
     }
 
-    if (!world.Initialize(config, threadCount))
+    if (!world.Initialize(config, threadCount, environmentDirectory, iblMode, sceneKind))
     {
         std::cerr << "Failed to initialize SoftRender.\n";
         return 1;

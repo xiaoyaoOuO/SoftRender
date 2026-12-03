@@ -2,6 +2,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -12,6 +13,7 @@
 
 class PthreadPool;
 class Rasterizer;
+class Environment;
 
 /// @brief ShaderPass 类表示一个着色器渲染通道，负责处理特定的渲染阶段或效果。
 class ShaderPass
@@ -21,9 +23,11 @@ public:
     static constexpr int SHADOW_MAP_SIZE = 1024;
 
     void HandleLight(const Rasterizer& rasterizer, const std::vector<Light>& lights,
-        const glm::vec3& cameraPosition, const WorldLightConfig& lightConfig, PthreadPool& workers);
+        const glm::vec3& cameraPosition, const WorldLightConfig& lightConfig, PthreadPool& workers,
+        const Environment* environment = nullptr);
     void SetFXAAParameters(int width, int height,
-        int dirtyMinX, int dirtyMaxX, int dirtyMinY, int dirtyMaxY);
+        int dirtyMinX, int dirtyMaxX, int dirtyMinY, int dirtyMaxY,
+        std::span<const glm::u8vec4> background = {});
 
     const std::vector<glm::u8vec4>& GetColorBuffer() const { return colorBuffer; }
 
@@ -35,9 +39,10 @@ public:
         const std::vector<std::array<Vertex, 3>>& casterTriangles);
 
 private:
+    template<bool UseIbl>
     void ShadeFragments(const std::vector<std::pair<std::size_t, Fragment>>& fragments,
         const std::vector<Light>& lights, const glm::vec3& cameraPosition,
-        const WorldLightConfig& lightConfig, const glm::vec3& environmentTerm);
+        const WorldLightConfig& lightConfig,const Environment* environment);
     void ApplyAntiAliasing(PthreadPool& workers);
 
     // PCF 采样核规模：每个像素 8 个 Vogel 盘采样点 + 16 种预旋转角度。

@@ -21,13 +21,14 @@ glm::mat4 Camera::getViewMatrix() const
     // 根据欧拉角（单位为度）构造相机的朝向，并沿得到的前向轴观察。
     // 当旋转为 (0, 0, 0) 时，这等价于一个朝向 -Z 的普通 lookAt。
     // 前向轴由旋转矩阵变换 (0, 0, -1) 得到，上方向由 (0, 1, 0) 得到。
-    const glm::mat4 orientation = glm::yawPitchRoll(
-        glm::radians(rotation.y), // 绕 Y 轴的偏航角
-        glm::radians(rotation.x), // 绕 X 轴的俯仰角
-        glm::radians(rotation.z)); // 绕 Z 轴的滚转角
-    const glm::vec3 forward = glm::vec3(orientation * glm::vec4(0.0f, 0.0f, -1.0f, 0.0f));
-    const glm::vec3 up = glm::vec3(orientation * glm::vec4(0.0f, 1.0f, 0.0f, 0.0f));
-    return glm::lookAt(position, position + forward, up);
+    const glm::mat3 orientation = GetViewToWorldRotation();
+    return glm::lookAt(position, position - orientation[2], orientation[1]);
+}
+
+glm::mat3 Camera::GetViewToWorldRotation() const
+{
+    return glm::mat3(glm::yawPitchRoll(glm::radians(rotation.y), glm::radians(rotation.x),
+                                      glm::radians(rotation.z)));
 }
 
 glm::mat4 Camera::getProjectionMatrix() const

@@ -25,18 +25,13 @@ public:
     int GetHeight() const { return height; }
     // mip 链级数（含 level 0），至少为 1。
     int GetMipLevelCount() const { return static_cast<int>(mipLevels.size()); }
-    // 整个 mip 链的像素字节数（RGB8，用于日志 / 内存估算）。
-    std::size_t GetByteSize() const;
     // 解码来源路径（只用于日志 / 调试）。
     const std::string& GetSourcePath() const { return sourcePath; }
 
     // 三线性采样：uv.x = 0/1 对应左右边缘，uv.y = 0 对应图像顶部行、uv.y = 1 对应底部行；
     // lod = 0 表示全分辨率（放大），越大越模糊；内部会 clamp 到 [0, mipLevelCount - 1]。
-    // 返回 [0, 1] 的像素值（本管线不做 sRGB -> 线性转换）。无效贴图返回洋红色。
-    glm::vec3 Sample(const glm::vec2& uv, float lod = 0.0f) const;
+    glm::vec3 SampleLinear(const glm::vec2& uv, float lod = 0.0f) const;  //解码RGB8 -> 线性空间
 
-    // 单独采样某一级 mip（双线性 + clamp），level 会被 clamp 到有效范围。
-    glm::vec3 SampleLevel(int level, const glm::vec2& uv) const;
 
 private:
     // 一级 mip：level 0 为原图，之后每级宽高约减半（最小 1）。
@@ -45,10 +40,12 @@ private:
         int width = 0;
         int height = 0;
         std::vector<std::uint8_t> pixels; // RGB8，长度 = width * height * 3
+        std::vector<glm::vec3> linearPixels;
     };
 
     // 把坐标 clamp 到边界后读取某一级的一个纹素，返回 [0, 1]。
-    glm::vec3 Fetch(const MipLevel& level, int x, int y) const;
+    glm::vec3 FetchLinear(const MipLevel& level, int x, int y) const;
+    glm::vec3 SampleLinearLevel(int level, const glm::vec2& uv) const;
 
     // 由 level 0 逐级 box 下采样生成完整 mip 链。
     void BuildMipChain();

@@ -234,7 +234,7 @@ bool ResolveIndex(std::int32_t index, std::size_t count, std::size_t& resolved)
     return false;
 }
 
-// 读取 .mtl 材质库：newmtl / Ka / Kd / Ks / Ns / map_Kd，构造成 Material。
+// 读取 .mtl 材质库：newmtl / Ka / Kd / Ks / Ns / Pr / map_Kd，构造成 Material。
 // 同名材质重复定义时以最后一次为准（Blender 导出的 mary.mtl 里就有两个同名 "材质"），
 // 语义与修复前一致：后定义整体覆盖前一个定义。
 void LoadMaterialLibrary(const fs::path& mtlPath,
@@ -298,6 +298,14 @@ void LoadMaterialLibrary(const fs::path& mtlPath,
                 material->SetDiffuse(value);
             }
         }
+        else if (HasKeyword(line, "Ke"))
+        {
+            glm::vec3 value(0.0f, 0.0f, 0.0f);
+            if (ParseVec3(line.substr(2), value))
+            {
+                material->SetEmissive(value);
+            }
+        }
         else if (HasKeyword(line, "Ka"))
         {
             glm::vec3 value(1.0f, 1.0f, 1.0f);
@@ -322,6 +330,15 @@ void LoadMaterialLibrary(const fs::path& mtlPath,
                 material->SetShininess(value);
             }
         }
+        else if (HasKeyword(line, "Pr"))
+        {
+            // Pr 是 PBR 材质的粗糙度（0 = 镜面，1 = 完全模糊），IBL 用它选预过滤层。
+            float value = 0.0f;
+            if (ParseFloat(line.substr(2), value))
+            {
+                material->SetRoughness(value);
+            }
+        }
         else if (HasKeyword(line, "map_Kd"))
         {
             // 这里只记录声明的路径（通常相对 .mtl/.obj 所在目录）；
@@ -331,9 +348,9 @@ void LoadMaterialLibrary(const fs::path& mtlPath,
     });
 }
 
-// 把 path 解析成真实存在的文件：绝对路径直接判断；相对路径依次尝试
+// 把 path 解析成真实存在的文件或目录：绝对路径直接判断；相对路径依次尝试
 // 当前工作目录、注册的搜索根目录，以及它们的各级祖先目录。
-fs::path ResolveExistingFile(const std::string& path)
+fs::path ResolveExistingPath(const std::string& path, fs::file_type type = fs::file_type::regular)
 {
     std::error_code errorCode;
     const fs::path input(path);
@@ -342,9 +359,9 @@ fs::path ResolveExistingFile(const std::string& path)
         return {};
     }
 
-    const auto probe = [&errorCode](const fs::path& candidate) -> fs::path
+    const auto probe = [&errorCode, type](const fs::path& candidate) -> fs::path
     {
-        if (fs::is_regular_file(candidate, errorCode))
+        if (fs::status(candidate, errorCode).type() == type)
         {
             return candidate.lexically_normal();
         }
@@ -399,7 +416,7 @@ fs::path ResolveTexturePath(const fs::path& objPath, const std::string& declared
             return relativeToObject.lexically_normal();
         }
     }
-    return ResolveExistingFile(declaredPath);
+    return ResolveExistingPath(declaredPath);
 }
 
 } // 命名空间
@@ -415,7 +432,7 @@ bool ObjLoader::Load(const std::string& path, ObjMesh& outMesh, std::string* err
         return false;
     };
 
-    const fs::path objPath = ResolveExistingFile(path);
+    const fs::path objPath = ResolveExistingPath(path);
     if (objPath.empty())
     {
         return fail("找不到模型文件: " + path);
@@ -753,8 +770,12 @@ bool ObjLoader::Load(const std::string& path, ObjMesh& outMesh, std::string* err
 
 std::string ObjLoader::ResolveAssetPath(const std::string& path)
 {
-    const fs::path resolved = ResolveExistingFile(path);
-    return resolved.empty() ? std::string() : resolved.string();
+    return ResolveExistingPath(path).string();
+}
+
+std::string ObjLoader::ResolveAssetDirectory(const std::string& path)
+{
+    return ResolveExistingPath(path, fs::file_type::directory).string();
 }
 
 void ObjLoader::AddSearchRoot(const std::string& directory)

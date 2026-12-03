@@ -1,8 +1,9 @@
 #include "Objects/Plane.h"
+#include "Utility/RenderCommon.h"
 
 #include <glm/gtc/matrix_transform.hpp>
 
-Plane::Plane() : Plane(Color(176, 176, 176, 255))
+Plane::Plane() : Plane(Color(RenderCommon::World::PLANE_COLOR))
 {
 }
 

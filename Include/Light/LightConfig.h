@@ -1,5 +1,6 @@
 #pragma once
 #include "Color/Color.h"
+#include "Utility/RenderCommon.h"
 
 enum class IblMode
 {
@@ -12,7 +13,7 @@ enum class IblMode
 // Blinn-Phong 光照模型参数。
 struct WorldLightConfig
 {
-    float K_Diffuse = 0.8f;  // 漫反射系数
-    float K_Specular = 0.5f; // 镜面反射系数
-    float IblIntensity = 1.0f; // IBL 环境光强度（乘在环境贴图的结果上）
+    float K_Diffuse = RenderCommon::Light::DiffuseCoefficient;   // 漫反射系数
+    float K_Specular = RenderCommon::Light::SpecularCoefficient; // 镜面反射系数
+    float IblIntensity = RenderCommon::Light::IblIntensity;      // IBL 环境光强度（乘在环境贴图的结果上）
 };

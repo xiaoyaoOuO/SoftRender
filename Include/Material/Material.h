@@ -5,6 +5,7 @@
 #include <glm/glm.hpp>
 
 #include "Color/Color.h"
+#include "Utility/RenderCommon.h"
 
 class Texture2D;
 
@@ -15,7 +16,7 @@ class Texture2D;
 class Material
 {
 public:
-    static constexpr float DefaultIblRoughness = 0.0;
+    static constexpr float DefaultIblRoughness = RenderCommon::Material::IblRoughness;
 
     Material() = default;
     explicit Material(const std::string& name);

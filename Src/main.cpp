@@ -1,7 +1,5 @@
-#include <cerrno>
 #include <charconv>
 #include <chrono>
-#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
@@ -9,6 +7,7 @@
 #include <string_view>
 
 #include "Utility/ObjLoader.h"
+#include "Utility/RenderCommon.h"
 #include "World.h"
 
 namespace
@@ -33,27 +32,6 @@ void PrintUsage(const char* executable)
         << "  -h, --help           Show this help\n"
         << "\n"
         << "Close the window or press ESC to quit.\n";
-}
-
-// 解析 --time 的取值：必须是完整的非负十进制浮点数（允许小数/科学计数法），
-// 拒绝缺省、尾部垃圾、负数、inf/nan 和溢出。
-bool ParseTimeSeconds(const char* text, float* seconds)
-{
-    if (text == nullptr || text[0] == '\0')
-    {
-        return false;
-    }
-
-    char* end = nullptr;
-    errno = 0;
-    const float value = std::strtof(text, &end);
-    if (end == text || *end != '\0' || errno == ERANGE || !std::isfinite(value) || value < 0.0f)
-    {
-        return false;
-    }
-
-    *seconds = value;
-    return true;
 }
 
 // 把可执行文件所在目录注册为资产搜索根：这样即使从别的工作目录启动，
@@ -132,7 +110,7 @@ int main(int argc, char** argv)
                 return 1;
             }
             const char* timeText = argv[++i];
-            if (!ParseTimeSeconds(timeText, &startTime))
+            if (!RenderCommon::ParseTimeSeconds(timeText, &startTime))
             {
                 std::cerr << "Invalid value for --time: '" << timeText
                           << "' (expected a non-negative number of seconds)\n";
@@ -192,13 +170,12 @@ int main(int argc, char** argv)
 
         // 用固定步长驱动动画，避免把实际耗时反馈进场景状态；预热一帧，
         // 让第一帧里的一次性开销（缓冲分配、SDL 纹理上传等）不计入平均值。
-        constexpr float FIXED_DELTA_TIME = 1.0f / 60.0f;
-        world.Tick(FIXED_DELTA_TIME);
+        world.Tick(RenderCommon::World::BenchmarkDeltaTime);
 
         const Clock::time_point startTime = Clock::now();
         for (int frame = 0; frame < benchmarkFrames; ++frame)
         {
-            world.Tick(FIXED_DELTA_TIME);
+            world.Tick(RenderCommon::World::BenchmarkDeltaTime);
         }
         const double elapsedMilliseconds =
             std::chrono::duration<double, std::milli>(Clock::now() - startTime).count();

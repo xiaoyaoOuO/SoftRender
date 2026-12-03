@@ -13,43 +13,10 @@
 #include "Material/Material.h"
 #include "Rasterizer/Rasterizer.h"
 #include "Utility/PthreadPool.h"
+#include "Utility/RenderCommon.h"
 
 
-namespace
-{
-// 阴影管线参数。全部以「纹素」为单位：贴图分辨率或拟合尺寸变化时不需要重新调参，
-
-
-// PCF 采样半径（纹素）。
-constexpr float SHADOW_PCF_RADIUS_TEXELS = 5.0f;
-
-// 自阴影快速路径的判定阈值（纹素）：如果片元在阴影贴图里对应的深度比采样点的深度大于这个阈值，就认为它在自阴影里。
-constexpr float SHADOW_SELF_SHADOW_TEXELS = 20.0f;
-
-// 法线偏移（normal offset）的基础量（纹素）：把采样点沿表面法线推出多远。
-// 掠射角越大，同一纹素覆盖的深度跨度越大，所以再乘一个 tan(入射角) 项；
-// 上限防止极掠射时偏移过大导致阴影脱离物体。
-constexpr float SHADOW_NORMAL_OFFSET_TEXELS = 1.0f;
-constexpr float SHADOW_NORMAL_OFFSET_SLOPE_TEXELS = 1.5f;
-constexpr float SHADOW_NORMAL_OFFSET_MAX_TEXELS = 8.0f;
-
-// 额外的深度偏移（纹素）。normal offset 已经补偿了斜率带来的深度跨度，
-// 这一项只用来吃掉「纹素中心采样 + 深度量化」的残余误差，所以很小。
-constexpr float SHADOW_DEPTH_BIAS_TEXELS = 0.6f;
-
-// 拟合区域在投射体投影之外再留出的余量（纹素）。必须 ≥ 2*采样核半径 + 1：
-//  - 投射体投影离贴图边界至少留下 2R 个纹素，那么「可能被阴影覆盖的接收者」离边界至少
-//    还有 R 个纹素，片元侧才能用「中心离边界不足 R 就直接受光」提前返回而不漏光；
-//  - 同时保证每个 tap 都落在贴图内，不需要逐 tap 判边界。
-constexpr int SHADOW_FIT_PADDING_TEXELS = 2 * static_cast<int>(SHADOW_PCF_RADIUS_TEXELS) + 4;
-
-// 深度量化：0xFFFF 保留给「空纹素」，真实深度的取值范围是 [0, 65534]。
-constexpr std::uint16_t SHADOW_EMPTY_DEPTH = 0xFFFF;
-constexpr float SHADOW_DEPTH_QUANT_MAX = 65534.0f;
-
-constexpr float kPi = 3.14159265358979323846f;
-constexpr float kGoldenAngle = 2.39996322972865332f; // 2*pi*(1-1/phi)，Vogel 盘的低差异角
-} // 命名空间
+namespace Shadow = RenderCommon::Shadow;
 
 void ShaderPass::GenerateShadowMaps(const std::vector<Light> &lights,
                                     const std::vector<std::array<Vertex, 3>> &casterTriangles)
@@ -72,7 +39,7 @@ void ShaderPass::GenerateShadowMaps(const std::vector<Light> &lights,
     {
         for (int rotationIndex = 0; rotationIndex < PCF_ROTATION_COUNT; ++rotationIndex)
         {
-            const float rotation = 2.0f * kPi * static_cast<float>(rotationIndex) /
+            const float rotation = 2.0f * Shadow::kPi * static_cast<float>(rotationIndex) /
                                    static_cast<float>(PCF_ROTATION_COUNT);
             const float rotationCos = std::cos(rotation);
             const float rotationSin = std::sin(rotation);
@@ -80,8 +47,8 @@ void ShaderPass::GenerateShadowMaps(const std::vector<Light> &lights,
             {
                 // Vogel 盘：半径按 sqrt 均匀分布，角度按黄金角递增，少数几个点就能比较均匀地
                 // 铺满圆盘（比规则网格更不容易产生轴向条带）。
-                const float angle = static_cast<float>(tap) * kGoldenAngle;
-                const float radius = SHADOW_PCF_RADIUS_TEXELS *
+                const float angle = static_cast<float>(tap) * Shadow::kGoldenAngle;
+                const float radius = Shadow::SHADOW_PCF_RADIUS_TEXELS *
                                      std::sqrt((static_cast<float>(tap) + 0.5f) /
                                                static_cast<float>(PCF_TAP_COUNT));
                 const float offsetX = radius * std::cos(angle);
@@ -189,7 +156,7 @@ void ShaderPass::GenerateShadowMaps(const std::vector<Light> &lights,
         //    H = extent + padding * texel，而 texel = 2H / size，解出 H：
         constexpr float sizeAsFloat = static_cast<float>(SHADOW_MAP_SIZE);
         const float paddedHalfExtent = halfExtent /
-            (1.0f - 2.0f * static_cast<float>(SHADOW_FIT_PADDING_TEXELS) / sizeAsFloat);
+            (1.0f - 2.0f * static_cast<float>(Shadow::SHADOW_FIT_PADDING_TEXELS) / sizeAsFloat);
         const float texelWorldSize = 2.0f * paddedHalfExtent / sizeAsFloat;
         const float centerX = glm::dot(axisX, fitCenter);
         const float centerY = glm::dot(axisY, fitCenter);
@@ -219,7 +186,7 @@ void ShaderPass::GenerateShadowMaps(const std::vector<Light> &lights,
         const float depthMargin = std::max(0.005f, 0.01f * (depthMax - depthMin));
         depthMin -= depthMargin;
         depthMax += depthMargin;
-        const float depthScale = SHADOW_DEPTH_QUANT_MAX / std::max(depthMax - depthMin, 1e-4f);
+        const float depthScale = Shadow::SHADOW_DEPTH_QUANT_MAX / std::max(depthMax - depthMin, 1e-4f);
 
         ShadowMap& shadowMap = shadowMaps[lightIndex];
         shadowMap.valid = true;
@@ -239,7 +206,7 @@ void ShaderPass::GenerateShadowMaps(const std::vector<Light> &lights,
         const std::size_t texelCount = static_cast<std::size_t>(SHADOW_MAP_SIZE) * SHADOW_MAP_SIZE;
         if (shadowMap.depth.size() != texelCount)
         {
-            shadowMap.depth.assign(texelCount, SHADOW_EMPTY_DEPTH);
+            shadowMap.depth.assign(texelCount, Shadow::SHADOW_EMPTY_DEPTH);
         }
         else
         {
@@ -265,7 +232,7 @@ void ShaderPass::RasterizeShadowMap(const std::vector<std::array<Vertex, 3>> &tr
     const glm::vec3& lightDirection = shadowMap.lightDirection;
     const float depthScale = shadowMap.depthQuantScale;
     const float depthOffset = shadowMap.depthQuantOffset;
-    const int maxQuantized = static_cast<int>(SHADOW_EMPTY_DEPTH) - 1;
+    const int maxQuantized = static_cast<int>(Shadow::SHADOW_EMPTY_DEPTH) - 1;
 
     for (const std::array<Vertex, 3>& triangle : triangles)
     {
@@ -394,15 +361,15 @@ float ShaderPass::ComputeShadowFactor(const ShadowMap &shadowMap, const glm::vec
         return 1.0f;
     }
 
-    constexpr float kernelRadius = SHADOW_PCF_RADIUS_TEXELS;
+    constexpr float kernelRadius = Shadow::SHADOW_PCF_RADIUS_TEXELS;
     const float sizeAsFloat = static_cast<float>(shadowMap.size);
     const float outerLimit = sizeAsFloat - kernelRadius;
 
     // 1) 粗筛：先用「未偏移」的世界位置算纹素坐标。法线偏移最多把采样点移动
-    //    SHADOW_NORMAL_OFFSET_MAX_TEXELS 个纹素，把这个量算进边界里粗筛仍然保守。
+    //    Shadow::SHADOW_NORMAL_OFFSET_MAX_TEXELS 个纹素，把这个量算进边界里粗筛仍然保守。
     //    紧拟合之后地面上大部分片元落在这条路径上：两次 dot + 四个比较就返回，
     //    完全避开 sqrt / 除法 / 贴图采样 —— 这是查询固定开销的大头。
-    constexpr float coarseMargin = SHADOW_NORMAL_OFFSET_MAX_TEXELS + SHADOW_PCF_RADIUS_TEXELS;
+    constexpr float coarseMargin = Shadow::SHADOW_NORMAL_OFFSET_MAX_TEXELS + Shadow::SHADOW_PCF_RADIUS_TEXELS;
     const float coarseX = glm::dot(shadowMap.texelAxisX, worldPosition) + shadowMap.texelOffset.x;
     const float coarseY = glm::dot(shadowMap.texelAxisY, worldPosition) + shadowMap.texelOffset.y;
     if (coarseX < -coarseMargin || coarseY < -coarseMargin ||
@@ -418,9 +385,9 @@ float ShaderPass::ComputeShadowFactor(const ShadowMap &shadowMap, const glm::vec
     const float slope = std::sqrt(std::max(0.0f, 1.0f - nDotL * nDotL));
     const float slopeFactor = slope * (1.0f / std::max(nDotL, 0.05f)); // = tan(入射角)
     const float normalOffset = std::min(
-        (SHADOW_NORMAL_OFFSET_TEXELS + SHADOW_NORMAL_OFFSET_SLOPE_TEXELS * slopeFactor) *
+        (Shadow::SHADOW_NORMAL_OFFSET_TEXELS + Shadow::SHADOW_NORMAL_OFFSET_SLOPE_TEXELS * slopeFactor) *
             shadowMap.texelWorldSize,
-        SHADOW_NORMAL_OFFSET_MAX_TEXELS * shadowMap.texelWorldSize);
+        Shadow::SHADOW_NORMAL_OFFSET_MAX_TEXELS * shadowMap.texelWorldSize);
     const glm::vec3 samplePosition = worldPosition + worldNormal * normalOffset;
 
     // 3) 偏移后的贴图纹素坐标（再两次 dot）。
@@ -437,10 +404,10 @@ float ShaderPass::ComputeShadowFactor(const ShadowMap &shadowMap, const glm::vec
 
     // 4) 片元深度（偏移后）量化成和贴图同一尺度：先转成整数，后续每个 tap 只做整数比较。
     const float fragmentDepth =
-        glm::dot(shadowMap.lightDirection, samplePosition) - SHADOW_DEPTH_BIAS_TEXELS * shadowMap.texelWorldSize;
+        glm::dot(shadowMap.lightDirection, samplePosition) - Shadow::SHADOW_DEPTH_BIAS_TEXELS * shadowMap.texelWorldSize;
     int fragmentQuantized =
         static_cast<int>(fragmentDepth * shadowMap.depthQuantScale + shadowMap.depthQuantOffset + 0.5f);
-    fragmentQuantized = std::clamp(fragmentQuantized, 0, static_cast<int>(SHADOW_EMPTY_DEPTH));
+    fragmentQuantized = std::clamp(fragmentQuantized, 0, static_cast<int>(Shadow::SHADOW_EMPTY_DEPTH));
 
     // 5) 自阴影快速路径：先读中心纹素。若中心里存的遮挡物深度与片元自身深度只差几个
     //    纹素，说明这个片元就在投射体自己的表面上（自阴影），此时遮挡距离只有几毫米、
@@ -455,8 +422,8 @@ float ShaderPass::ComputeShadowFactor(const ShadowMap &shadowMap, const glm::vec
         static_cast<int>(depthBuffer[static_cast<std::size_t>(centerY) * static_cast<std::size_t>(size) +
                                     static_cast<std::size_t>(centerX)]);
     const int selfShadowThreshold = static_cast<int>(
-        SHADOW_SELF_SHADOW_TEXELS * shadowMap.texelWorldSize * shadowMap.depthQuantScale + 0.5f);
-    if (centerStoredDepth != static_cast<int>(SHADOW_EMPTY_DEPTH) &&
+        Shadow::SHADOW_SELF_SHADOW_TEXELS * shadowMap.texelWorldSize * shadowMap.depthQuantScale + 0.5f);
+    if (centerStoredDepth != static_cast<int>(Shadow::SHADOW_EMPTY_DEPTH) &&
         std::abs(fragmentQuantized - centerStoredDepth) <= selfShadowThreshold)
     {
         return (fragmentQuantized <= centerStoredDepth) ? 1.0f : 0.0f;
@@ -641,7 +608,6 @@ void ShaderPass::ApplyAntiAliasing(PthreadPool& workers)
         }
     });
 
-    constexpr float kTapWeights[5] = {1.0f, 2.0f, 3.0f, 2.0f, 1.0f};
     workers.RunRanges(scanMaxY - scanMinY + 1, 16, [&](std::size_t begin, std::size_t end) {
         for (int y = scanMinY + static_cast<int>(begin); y < scanMinY + static_cast<int>(end); ++y)
         {
@@ -690,7 +656,7 @@ void ShaderPass::ApplyAntiAliasing(PthreadPool& workers)
                             ? static_cast<std::size_t>(y) * rowStride + static_cast<std::size_t>(std::clamp(x + tap, 0, width - 1))
                             : static_cast<std::size_t>(std::clamp(y + tap, 0, height - 1)) * rowStride + static_cast<std::size_t>(x);
                     const glm::u8vec4& sample = colorBuffer[sampleIndex];
-                    const float weight = kTapWeights[tap + 2];
+                    const float weight = RenderCommon::Fxaa::TapWeights[tap + 2];
                     accR += static_cast<float>(sample.r) * weight;
                     accG += static_cast<float>(sample.g) * weight;
                     accB += static_cast<float>(sample.b) * weight;

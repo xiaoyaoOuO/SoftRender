@@ -2,6 +2,7 @@
 #include <array>
 
 #include "Color/Color.h"
+#include "Utility/RenderCommon.h"
 #include "Vertex/Vertex.h"
 #include "glm/glm.hpp"
 
@@ -20,7 +21,7 @@ struct ClipVertex
 };
 
 // 一个三角形依次被 6 个裁剪平面裁剪后，顶点数最多增加 6 个（3 + 6 = 9）。
-inline constexpr int kMaxClipPolygonVertices = 9;
+inline constexpr int kMaxClipPolygonVertices = RenderCommon::Clipper::MaxPolygonVertices;
 
 // 用 Sutherland-Hodgman 算法把三角形裁剪到 6 个 NDC 半空间之内
 // （x/y/z 各一对，均在齐次裁剪空间里判断，w 尚未除）。

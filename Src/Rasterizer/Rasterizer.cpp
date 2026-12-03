@@ -2,14 +2,12 @@
 #include "Material/Material.h"
 #include "Texture/Texture.h"
 #include "Utility/PthreadPool.h"
+#include "Utility/RenderCommon.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 
-namespace
-{
-constexpr int rowsPerBand = 16; // 每个行带的像素行数。行带越高，线程间负载越不均衡；行带越低，线程间开销越大。
-}
+using RenderCommon::Rasterizer::RowsPerBand;
 
 struct Rasterizer::PreparedTriangle
 {
@@ -46,7 +44,7 @@ void Rasterizer::Resize(int newWidth, int newHeight)
     const std::size_t pixelCount = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
     depthBuffer.assign(pixelCount, RasterizerUtils::MAX_DEPTH);
     bands.clear();
-    bands.resize(1 + (height - 1) / rowsPerBand);
+    bands.resize(1 + (height - 1) / RowsPerBand);
     fragmentSlot.assign(pixelCount, RasterizerUtils::NO_FRAGMENT);
 
     ResetDirtyBounds();
@@ -82,8 +80,8 @@ void Rasterizer::Rasterize(const std::vector<std::array<VertexOut, 3>>& triangle
         {
             continue;
         }
-        const int firstBand = prepared.minY / rowsPerBand;
-        const int lastBand = prepared.maxY / rowsPerBand;
+        const int firstBand = prepared.minY / RowsPerBand;
+        const int lastBand = prepared.maxY / RowsPerBand;
         for (int band = firstBand; band <= lastBand; ++band)
         {
             bands[band].triangles.push_back(i);
@@ -189,8 +187,8 @@ void Rasterizer::PrepareTriangle(const std::array<VertexOut, 3>& triangle, Prepa
 void Rasterizer::RasterizeBand(std::size_t bandIndex)
 {
     Band& band = bands[bandIndex];
-    const int firstRow = static_cast<int>(bandIndex) * rowsPerBand;
-    const int rowCount = std::min(rowsPerBand, height - firstRow);
+    const int firstRow = static_cast<int>(bandIndex) * RowsPerBand;
+    const int rowCount = std::min(RowsPerBand, height - firstRow);
     const std::size_t firstPixel = static_cast<std::size_t>(firstRow) * width;
     const std::size_t pixelCount = static_cast<std::size_t>(rowCount) * width;
     std::fill_n(depthBuffer.data() + firstPixel, pixelCount, RasterizerUtils::MAX_DEPTH);
@@ -325,13 +323,13 @@ bool Rasterizer::IsOutsideScreen(const std::array<VertexOut, 3> &triangle) const
 {
     // 三角形在 World 里已经用 Sutherland-Hodgman 裁剪到 6 个视锥平面内，
     // 这里的检查只是对浮点误差的防御，因此留一点容差（其余情况不应再触发）。
-    constexpr float kTolerance = 1e-4f;
+    using RenderCommon::Rasterizer::NdcTolerance;
     for (int i = 0; i < 3; ++i)
     {
         const glm::vec4& ndc = triangle[i].clipSpacePosition;
-        if (ndc.x < -1.0f - kTolerance || ndc.x > 1.0f + kTolerance ||
-            ndc.y < -1.0f - kTolerance || ndc.y > 1.0f + kTolerance ||
-            ndc.z < -1.0f - kTolerance || ndc.z > 1.0f + kTolerance)
+        if (ndc.x < -1.0f - NdcTolerance || ndc.x > 1.0f + NdcTolerance ||
+            ndc.y < -1.0f - NdcTolerance || ndc.y > 1.0f + NdcTolerance ||
+            ndc.z < -1.0f - NdcTolerance || ndc.z > 1.0f + NdcTolerance)
         {
             return true; // 顶点在屏幕外
         }

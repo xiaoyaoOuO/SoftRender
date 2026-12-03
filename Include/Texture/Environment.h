@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 #include "Color/Color.h"
+#include "Utility/RenderCommon.h"
 
 #include <glm/glm.hpp>
 
@@ -33,26 +34,17 @@ public:
     glm::vec3 Shade(const glm::vec3& normal, const glm::vec3& view, float roughness,
                     const glm::vec3& albedo, float metallic) const;
 
-    float K_Environment = 0.1f;                         // 环境光系数
+    float K_Environment = RenderCommon::Environment::AmbientCoefficient; // 环境光系数
     Color EnvironmentColor = Color::White;              // 环境光颜色
-    float EnvironmentIntensity = 1.0f;                  // 环境光强度
+    float EnvironmentIntensity = RenderCommon::Environment::Intensity;    // 环境光强度
 
 private:
-    // 贴图的尺寸和层数须与 bake_ibl.py 一致。
-    static constexpr int FaceCount = 6;
-    static constexpr std::array<const char*, FaceCount> SkyFaceFiles = {
-        "posx.jpg", "negx.jpg", "posy.jpg", "negy.jpg", "posz.jpg", "negz.jpg"};
-    static constexpr int DiffuseSize = 32;
-    static constexpr int SpecularSize = 128;
-    static constexpr int SpecularLevels = 8;
-    static constexpr int BrdfSize = 128;
-
     struct ImageDeleter
     {
         // 释放 stb_image 解码得到的像素缓冲区。
         void operator()(void* pixels) const;
     };
-    using SkyFaces = std::array<std::unique_ptr<std::uint8_t[], ImageDeleter>, FaceCount>;
+    using SkyFaces = std::array<std::unique_ptr<std::uint8_t[], ImageDeleter>, RenderCommon::Environment::FaceCount>;
 
     using PngPixels = std::unique_ptr<std::uint16_t[], ImageDeleter>;
 
@@ -63,26 +55,10 @@ private:
         std::vector<glm::vec3> texels;
     };
 
-    struct FaceAxes
-    {
-        int sAxis, tAxis;
-        float sSign, tSign;
-    };
-
     struct FaceCoord
     {
         int face;
         glm::vec2 uv;
-    };
-
-    // 面顺序为 +X、-X、+Y、-Y、+Z、-Z，局部 t 轴朝图像下方。
-    static constexpr FaceAxes Axes[FaceCount] = {
-        {2, 1, -1, -1},
-        {2, 1,  1, -1},
-        {0, 2,  1,  1},
-        {0, 2,  1, -1},
-        {0, 1,  1, -1},
-        {0, 1, -1, -1},
     };
 
     // 仅由 Load 创建空环境，再按需加载资源。
@@ -120,10 +96,6 @@ private:
     // 读取面内或邻面纹素；角点取相邻三个面的平均值。
     template<class Source>
     static glm::vec3 SampleEdge(const Source& source, int size, int face, int x, int y);
-    // 按水平和垂直小数权重对左上、右上、左下、右下纹素双线性插值。
-    template<class Texel>
-    static Texel Bilinear(const Texel& a, const Texel& b, const Texel& c, const Texel& d, const glm::vec2& fraction);
-
     // 利用预填边框对指定立方体层执行跨面双线性采样。
     static glm::vec3 SampleCube(const CubeLevel& level, const FaceCoord& coord);
     // 根据 N·V 和粗糙度双线性采样 BRDF 查找表的 A、B 分量。
@@ -137,6 +109,6 @@ private:
     int skySize = 0;
     SkyFaces sky;
     CubeLevel diffuse;
-    std::array<CubeLevel, SpecularLevels> specular;
+    std::array<CubeLevel, RenderCommon::Environment::SpecularLevels> specular;
     std::vector<glm::vec2> brdf;
 };

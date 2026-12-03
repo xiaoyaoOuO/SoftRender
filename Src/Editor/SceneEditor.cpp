@@ -4,6 +4,7 @@
 #include "Objects/Model.h"
 #include "Texture/Texture.h"
 #include "Utility/PathText.h"
+#include "Utility/RenderCommon.h"
 #include "World.h"
 #include "imgui.h"
 
@@ -20,8 +21,13 @@
 
 namespace
 {
-constexpr ImVec4 Accent{0.41f, 0.84f, 0.81f, 1.0f};
-constexpr ImVec4 Muted{0.59f, 0.65f, 0.71f, 1.0f};
+constexpr ImVec4 ToImVec4(const glm::vec4& color)
+{
+    return {color.x, color.y, color.z, color.w};
+}
+
+constexpr ImVec4 Accent = ToImVec4(RenderCommon::Editor::Accent);
+constexpr ImVec4 Muted = ToImVec4(RenderCommon::Editor::Muted);
 constexpr auto PanelFlags = ImGuiChildFlags_Borders;
 
 void ConfigureStyle()

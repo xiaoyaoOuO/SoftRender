@@ -7,8 +7,6 @@ namespace
 {
 // 6 个裁剪平面：0/1 = x +-w，2/3 = y +-w，4/5 = z +-w。
 // 距离 >= 0 表示顶点位于该半空间内。
-constexpr int kPlaneCount = 6;
-
 float PlaneDistance(int plane, const glm::vec4& clipPosition)
 {
     switch (plane)
@@ -58,7 +56,7 @@ int ClipTriangleAgainstFrustum(const std::array<ClipVertex, 3>& triangle,
     std::array<ClipVertex, kMaxClipPolygonVertices>* nextPolygon = &bufferB;
     int vertexCount = 3;
 
-    for (int plane = 0; plane < kPlaneCount && vertexCount > 0; ++plane)
+    for (int plane = 0; plane < RenderCommon::Clipper::PlaneCount && vertexCount > 0; ++plane)
     {
         int nextVertexCount = 0;
         for (int i = 0; i < vertexCount; ++i)

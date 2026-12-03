@@ -9,6 +9,7 @@
 #include "Texture/Texture.h"
 #include "Utility/ObjLoader.h"
 #include "Utility/PathText.h"
+#include "Utility/RenderCommon.h"
 #include "Utility/Clipper.h"
 
 #include <algorithm>
@@ -25,78 +26,15 @@
 #include <utility>
 #include <vector>
 
-namespace WorldConfig
+namespace WorldConfig = RenderCommon::World;
+
+namespace
 {
-    // 角色绕自身 Y 轴旋转的角速度（度/秒）。
-    constexpr float ROTATION_SPEED_DEGREES = 30.0f;
-    // 单步最长时长；窗口拖动或卡顿后避免动画跳变。
-    constexpr float MAX_DELTA_TIME = 0.1f;
-    // 帧率统计窗口（秒）：窗口越长数字越稳定，越短越灵敏。
-    constexpr double FPS_STATISTICS_WINDOW_SECONDS = 0.5;
-    // 测试场景的深色背景：阴影/暗部仍然能和背景区分开。
-    const Color BACKGROUND_COLOR = Color::Black;
-
-    // 要加载的模型（相对 assets 目录的路径，ObjLoader 会在多个搜索根下查找）。
-    const char* const MARY_MODEL_PATH = "assets/mary/mary.obj";
-    const char* const SPHERE_MODEL_PATH = "assets/sphere/sphere.obj";
-    // 角色位置：放在场景正中间（x = 0，相机正前方 z = -5.2，画面水平居中）。
-    // y = -1.704 让模型脚底（模型空间 y ≈ 0）落在 y ≈ -1.70 的地面上。
-    const glm::vec4 MODEL_POSITION(0.0f, -1.704f, -5.2f, 1.0f);
-    const glm::vec3 MODEL_SCALE(1.0f, 1.0f, 1.0f);
-
-    // 地面：Plane 是 1x1 的单位平面（以自身中心为原点、法线 +Y），
-    // 这里缩放到 24x24。平面比相机视野大，超出视锥的部分由裁剪管线切掉。
-    // 放在角色脚底略低一点，避免脚和地面深度完全相同。
-    const glm::vec4 PLANE_POSITION(0.0f, -1.706f, -5.2f, 1.0f);
-    const glm::vec3 PLANE_SCALE(24.0f, 1.0f, 24.0f);
-    const Color PLANE_COLOR(176, 176, 176, 255);
-
-    // 主光：平行光，shadow map 的测试重点。
-    // direction 是光线的“传播方向”：从上往下、略向 +x/-z 偏，即从画面左前上方照过来。
-    // 这样角色正面受光，阴影投在她的右后方地面上，不会被角色自己挡住。
-    const glm::vec3 SUN_LIGHT_DIRECTION(0.55f, -1.0f, -0.45f);
-    constexpr float SUN_LIGHT_INTENSITY = 1.0f;
-
-    // ---------------------------------------------------------------------
-    // IBL 粗糙度球阵（--scene iblgrid）
-    // 与参考图一致：8 列 3 行，同一列的球只差在相机里的相对位置，粗糙度
-    // 从左到右由 0 递增到 1（镜面 -> 完全模糊），球阵之外的背景就是环境天空盒。
-    // ---------------------------------------------------------------------
-    constexpr int GRID_COLUMNS = 8;
-    constexpr int GRID_ROWS = 3;
-    // 球是单位球（半径 1），相邻球心间距略大于直径，留出与参考图相近的缝隙。
-    constexpr float GRID_COLUMN_SPACING = 2.28f;
-    constexpr float GRID_ROW_SPACING = 2.40f;
-    constexpr float GRID_SPHERE_RADIUS = 1.0f;
-    // 球阵边缘到画面边缘留出的世界单位余量，避免最外圈的球贴边被裁掉。
-    constexpr float GRID_FRAME_MARGIN = 0.25f;
-    // 长焦（小 FOV）从远处拍摄：各列透视形变很小，和参考图的“平铺”观感一致。
-    constexpr float GRID_FOV_DEGREES = 20.0f;
-    // 整组球绕 Y 轴转到的朝向（度）。默认 Skybox 里朝 -X（negx）的一面被阳光照亮、
-    // 山体受光，镜面球上的高光对比比背光的 -Z 面明显得多，所以让相机朝这一面。
-    constexpr float GRID_YAW_DEGREES = 90.0f;
-    // 相机仰角（度）：略抬头，让环境的地平线落在画面下部（约七成高度），
-    // 背景以天空为主，和参考图的构图接近。
-    constexpr float GRID_PITCH_DEGREES = 5.0f;
-
     // 材质名可能包含非 ASCII（中文）字符：Windows 控制台默认按 GBK 解释 UTF-8 字节会乱码，
     // 因此只在名字是纯可打印 ASCII 时才原样打印，否则用占位符。
-    bool IsPrintableAscii(const std::string& text)
-    {
-        for (const char character : text)
-        {
-            const unsigned char value = static_cast<unsigned char>(character);
-            if (value < 0x20u || value > 0x7Eu)
-            {
-                return false;
-            }
-        }
-        return true;
-    }
-
     std::string DescribeMaterialName(const std::string& name)
     {
-        return IsPrintableAscii(name) ? ("'" + name + "'") : "(non-ASCII name)";
+        return RenderCommon::IsPrintableAscii(name) ? ("'" + name + "'") : "(non-ASCII name)";
     }
 
     // 材质 / 贴图摘要：贴图按材质绑定，这里是验收贴图是否加载成功的第一关。
@@ -162,8 +100,7 @@ bool World::Initialize(const ScreenConfig& config, const WorldSettings& settings
         return false;
     }
 
-    constexpr unsigned defaultThreadLimit = 12;
-    const unsigned defaultThreadCount = std::clamp(std::thread::hardware_concurrency(), 1u, defaultThreadLimit);
+    const unsigned defaultThreadCount = std::clamp(std::thread::hardware_concurrency(), 1u, WorldConfig::DefaultThreadLimit);
     const int threadError = workers.Start(settings.threadCount == 0 ? defaultThreadCount : settings.threadCount);
     if (threadError != 0)
     {
@@ -383,7 +320,8 @@ void World::Tick(float deltaTime)
 
 void World::PrepareTriangles()
 {
-    constexpr std::size_t trianglesPerBatch = 1024; // 每个批次的三角形数：每个线程处理一个批次。
+    using RenderCommon::Rasterizer::TrianglesPerBatch;
+
     shadowCasterTriangles.clear();
     ndcTriangles.clear();
 
@@ -397,7 +335,7 @@ void World::PrepareTriangles()
             shadowCasterTriangles.insert(shadowCasterTriangles.end(), objectTriangles.begin(), objectTriangles.end());
         }
 
-        const std::size_t batchCount = (objectTriangles.size() + trianglesPerBatch - 1) / trianglesPerBatch;
+        const std::size_t batchCount = (objectTriangles.size() + TrianglesPerBatch - 1) / TrianglesPerBatch;
         if (clippedBatches.size() < batchCount)
         {
             clippedBatches.resize(batchCount);
@@ -407,8 +345,8 @@ void World::PrepareTriangles()
             std::array<ClipVertex, kMaxClipPolygonVertices> clippedPolygon;
             auto& output = clippedBatches[batchIndex];
             output.clear();
-            const std::size_t begin = batchIndex * trianglesPerBatch;
-            const std::size_t end = std::min(begin + trianglesPerBatch, objectTriangles.size());
+            const std::size_t begin = batchIndex * TrianglesPerBatch;
+            const std::size_t end = std::min(begin + TrianglesPerBatch, objectTriangles.size());
             output.reserve(end - begin);
             for (std::size_t triangleIndex = begin; triangleIndex < end; ++triangleIndex)
             {
@@ -505,7 +443,7 @@ void World::BuildScene()
             std::cout << "World: warning: " << mesh.skippedFaceCount << " malformed faces were skipped"
                       << std::endl;
         }
-        WorldConfig::LogMaterialSummary(mesh, label);
+        LogMaterialSummary(mesh, label);
         return model;
     };
 
@@ -513,7 +451,7 @@ void World::BuildScene()
     auto characterObject = addModel(WorldConfig::MARY_MODEL_PATH, "Mary", WorldConfig::MODEL_POSITION,
                                glm::vec3(0.0f), WorldConfig::MODEL_SCALE);
 
-    auto plane = std::make_shared<Plane>(WorldConfig::PLANE_COLOR);
+    auto plane = std::make_shared<Plane>(Color(WorldConfig::PLANE_COLOR));
     plane->SetPosition(WorldConfig::PLANE_POSITION);
     plane->SetScale(WorldConfig::PLANE_SCALE);
     objects.push_back({"Ground", std::move(plane)});

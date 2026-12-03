@@ -9,6 +9,7 @@
 #include "Fragment/Fragment.h"
 #include "Light/LightConfig.h"
 #include "Objects/Light.h"
+#include "Utility/RenderCommon.h"
 #include "glm/glm.hpp"
 
 class PthreadPool;
@@ -20,7 +21,7 @@ class ShaderPass
 {
 public:
     // 阴影贴图边长。固定常量，不再随 framebuffer 尺寸变化
-    static constexpr int SHADOW_MAP_SIZE = 1024;
+    static constexpr int SHADOW_MAP_SIZE = RenderCommon::Shadow::MapSize;
 
     void HandleLight(const Rasterizer& rasterizer, const std::vector<Light>& lights,
         const glm::vec3& cameraPosition, const WorldLightConfig& lightConfig, PthreadPool& workers,
@@ -46,8 +47,8 @@ private:
     void ApplyAntiAliasing(PthreadPool& workers);
 
     // PCF 采样核规模：每个像素 8 个 Vogel 盘采样点 + 16 种预旋转角度。
-    static constexpr int PCF_TAP_COUNT = 8;
-    static constexpr int PCF_ROTATION_COUNT = 16;
+    static constexpr int PCF_TAP_COUNT = RenderCommon::Shadow::PcfTapCount;
+    static constexpr int PCF_ROTATION_COUNT = RenderCommon::Shadow::PcfRotationCount;
 
     // 一个平行光的阴影贴图。
     // 与世界空间的关系全部写成仿射系数（几个 dot 就能算出贴图坐标），这样片元侧

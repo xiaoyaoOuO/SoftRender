@@ -1,4 +1,5 @@
 #include "Screen/Screen.h"
+#include "Utility/RenderCommon.h"
 
 #if __has_include(<SDL2/SDL.h>)
 #include <SDL2/SDL.h>
@@ -31,8 +32,6 @@ namespace
 /// 所以在这里跟踪该子系统已经足够；Shutdown 被重复调用时
 /// 仍然保持幂等。
 bool g_sdlVideoInitialized = false;
-
-constexpr std::uint32_t kOpaqueBlack = 0xFF000000u;
 
 void LogSdlError(const char* context)
 {
@@ -114,7 +113,7 @@ bool Screen::Initialize(const ScreenConfig& config)
     shouldClose = false;
     initialized = false;
     windowTitle.clear();
-    pixels.assign(static_cast<std::size_t>(width) * static_cast<std::size_t>(height), kOpaqueBlack);
+    pixels.assign(static_cast<std::size_t>(width) * static_cast<std::size_t>(height), RenderCommon::Screen::OpaqueBlack);
 
     SetVideoDriverEnvironment(config.headless);
 
@@ -360,7 +359,7 @@ void Screen::Present(const std::vector<glm::u8vec4>& colorBuffer)
 
     if (pixels.size() != expectedPixels)
     {
-        pixels.assign(expectedPixels, kOpaqueBlack);
+        pixels.assign(expectedPixels, RenderCommon::Screen::OpaqueBlack);
     }
 
     // RGBA 浮点 -> 0xAARRGGBB（小端下的 SDL_PIXELFORMAT_ARGB8888）。

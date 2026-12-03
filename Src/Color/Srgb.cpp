@@ -1,4 +1,5 @@
 #include "Color/Srgb.h"
+#include "Utility/RenderCommon.h"
 
 #include <algorithm>
 #include <array>
@@ -6,6 +7,8 @@
 
 namespace
 {
+using RenderCommon::Srgb::EncodeSteps;
+
 float DecodeChannel(float value)
 {
     return value <= 0.04045f ? value / 12.92f : std::pow((value + 0.055f) / 1.055f, 2.4f);
@@ -21,7 +24,6 @@ const auto LinearFromByte = []
     return values;
 }();
 
-constexpr int EncodeSteps = 4096;
 const auto EncodeThresholds = []
 {
     std::array<float, 256> values{};

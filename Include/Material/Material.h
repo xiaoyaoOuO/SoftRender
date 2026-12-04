@@ -1,4 +1,5 @@
 #pragma once
+#include <cstddef>
 #include <memory>
 #include <string>
 
@@ -8,6 +9,14 @@
 #include "Utility/RenderCommon.h"
 
 class Texture2D;
+
+struct MaterialColors
+{
+    glm::vec3 albedo;
+    glm::vec3 ambient;
+    glm::vec3 specular;
+    glm::vec3 emissive;
+};
 
 // 渲染材质：漫反射色 Kd（可叠加贴图 map_Kd）、环境色 Ka、高光 Ks 与光泽度 Ns。
 // 贴图按“材质”绑定（不是按物体）：同一次模型加载里，不同材质可以各自持有不同贴图，
@@ -58,6 +67,7 @@ public:
     glm::vec3 ComputeEmissive(const glm::vec2& uv, float uvLod = 0.0f) const;
     // 环境光颜色 ambientColor
     glm::vec3 ComputeAmbient(const glm::vec2& uv, float uvLod = 0.0f) const;
+    MaterialColors ComputeColors(const glm::vec2& uv, float uvLod = 0.0f) const;
 
     // Kd -> 顶点色，量级是 [0, 1]。
     Color ToVertexColor() const;

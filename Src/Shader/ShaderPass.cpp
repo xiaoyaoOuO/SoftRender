@@ -450,7 +450,7 @@ float ShaderPass::ComputeShadowFactor(const ShadowMap &shadowMap, const glm::vec
     return static_cast<float>(litSampleCount) * (1.0f / static_cast<float>(PCF_TAP_COUNT));
 }
 
-void ShaderPass::HandleLight(const Rasterizer& rasterizer, const std::vector<Light>& lights,
+void ShaderPass::Shade(const Rasterizer& rasterizer, const std::vector<Light>& lights,
     const glm::vec3& cameraPosition, const WorldLightConfig& lightConfig, PthreadPool& workers,
     const Environment* environment)
 {
@@ -469,7 +469,6 @@ void ShaderPass::HandleLight(const Rasterizer& rasterizer, const std::vector<Lig
                                   environment);
         });
     }
-    ApplyAntiAliasing(workers);
 }
 
 template<bool UseIbl>
@@ -483,19 +482,13 @@ void ShaderPass::ShadeFragments(const std::vector<std::pair<std::size_t, Fragmen
         const std::size_t index = fragmentPair.first;
         const Fragment& fragment = fragmentPair.second;
 
-        const glm::vec3 vertexColor = fragment.getColor().getLinearColor();
         const Material* material = fragment.getMaterial();
         const glm::vec3 position = glm::vec3(fragment.getWorldPosition());
 
-        // 材质基色 albedo = 顶点色（Kd tint）× 贴图采样
-        const glm::vec3 albedo = material ? material->ComputeAlbedo(fragment.getUv(), fragment.getUvLod())
-                              : vertexColor;
-        const glm::vec3 emissive = material ? material->ComputeEmissive(fragment.getUv(), fragment.getUvLod())
-                              : glm::vec3(0.0f);
-        const glm::vec3 specularColor = material ? material->ComputeSpecular(fragment.getUv(), fragment.getUvLod())
-                              : glm::vec3(1.0f);
-        const glm::vec3 ambientColor = material ? material->ComputeAmbient(fragment.getUv(), fragment.getUvLod())
-                              : glm::vec3(0.0f);
+        const auto [albedo, ambientColor, specularColor, emissive] = material
+            ? material->ComputeColors(fragment.getUv(), fragment.getUvLod())
+            : MaterialColors{fragment.getColor().getLinearColor(), glm::vec3(0.0f),
+                             glm::vec3(1.0f), glm::vec3(0.0f)};
         const float metallic    = material ? material->GetMetallic() : 0.0f;
         const glm::vec3 normal  = glm::normalize(fragment.getWorldNormal());
         const glm::vec3 viewDir = glm::normalize(cameraPosition - position);

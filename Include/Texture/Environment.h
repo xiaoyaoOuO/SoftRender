@@ -25,7 +25,9 @@ public:
     // 是否已成功加载完整的天空立方体贴图。
     bool HasSky() const { return skySize != 0; }
     // 是否已加载漫反射或镜面反射 IBL 数据。
-    bool HasIbl() const { return diffuse.size != 0 || !brdf.empty(); }
+    bool HasDiffuseIbl() const { return diffuse.size != 0; }
+    bool HasSpecularIbl() const { return !brdf.empty(); }
+    bool HasIbl() const { return HasDiffuseIbl() || HasSpecularIbl(); }
 
     // 由世界空间方向采样天空，返回供背景直接使用的不透明 RGBA8。
     glm::u8vec4 SampleSky(const glm::vec3& direction) const;

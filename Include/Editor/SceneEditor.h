@@ -18,7 +18,7 @@ struct SDL_Texture;
 class SceneEditor
 {
 public:
-    SceneEditor();
+    explicit SceneEditor(const World& world);
     void Draw(World& world, SDL_Texture* frameTexture, int renderWidth, int renderHeight);
 
 private:
@@ -33,6 +33,7 @@ private:
     void DrawAssets(World& world);
     void DrawSkyboxes(World& world);
     void DrawInspector(World& world);
+    void DrawRenderThreads(World& world);
     void DrawTexture(Material& material);
     void StartModelLoad(const EditorAsset& asset);
     void FinishModelLoad(World& world);
@@ -47,6 +48,8 @@ private:
     std::vector<Material*> selectedMaterials;
     std::size_t materialIndex = 0;
     std::array<char, 1024> texturePath{};
+    bool autoThreads;
+    std::array<char, 32> manualThreads{};
 
     std::string status;
     std::string statusDetails;

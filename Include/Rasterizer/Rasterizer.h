@@ -22,8 +22,8 @@ public:
     static inline const float EPSILON = 1e-5f;
     // 深度缓冲的“无穷远”初始值（值越小表示越近）。
     static inline const float MAX_DEPTH = std::numeric_limits<float>::max();
-    // 片元索引表里的哨兵：该像素没有片元。
-    static inline const std::uint32_t NO_FRAGMENT = std::numeric_limits<std::uint32_t>::max();
+    // 获胜三角形索引表的哨兵：该像素没有通过深度测试的三角形。
+    static constexpr std::size_t NO_TRIANGLE = std::numeric_limits<std::size_t>::max();
 
     // 屏幕空间中三角形 (a, b, p) 的有符号面积（面积的两倍）。
     // 其符号表示三角形的绕序。
@@ -69,18 +69,6 @@ public:
     std::size_t GetFragmentBandCount() const { return bands.size(); }
     const FragmentList& GetFragments(std::size_t band) const { return bands[band].fragments; }
 
-    /// @brief 将三角形的屏幕空间重心坐标转换为世界空间位置。
-    /// @param triangle 三角形的三个顶点，包含世界空间位置。
-    /// @param ScreenSpaceweights 屏幕空间的重心坐标。
-    /// @return 
-    glm::vec4 GetVertexWorldPosition(const std::array<VertexOut, 3>& triangle, const std::array<float,3>& ScreenSpaceweights) const;
-
-    //基本同上
-    glm::vec3 GetVertexWorldNormal(const std::array<VertexOut, 3>& triangle, const std::array<float, 3>& ScreenSpaceweights) const;
-
-    // 与 GetVertexWorldPosition 相同的 inv_w 透视校正，用于纹理坐标插值；
-    glm::vec2 GetVertexUv(const std::array<VertexOut, 3>& triangle, const std::array<float, 3>& ScreenSpaceweights) const;
-
 private:
     struct PreparedTriangle;
     struct Band
@@ -95,12 +83,13 @@ private:
 
     void PrepareTriangle(const std::array<VertexOut, 3>& triangle, PreparedTriangle& prepared) const;
     void RasterizeBand(std::size_t bandIndex);
+    void GenerateFragments(Band& band);
 
     std::vector<PreparedTriangle> preparedTriangles;
     std::vector<Band> bands;
     std::vector<float> depthBuffer; // 存储 NDC 深度值的深度缓冲
-    // 每个像素的槽位索引指向所在行带的紧凑片元数组。
-    std::vector<std::uint32_t> fragmentSlot;
+    // 每个像素记录本帧通过深度测试的 preparedTriangles 索引。
+    std::vector<std::size_t> winningTriangle;
 
 public:
     // 本帧已写片元的像素包围盒（用于把裂缝修补/抗锯齿限制在模型覆盖区域，

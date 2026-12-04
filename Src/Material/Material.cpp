@@ -38,7 +38,6 @@ bool Material::HasDiffuseTexture() const
     return diffuseTexture != nullptr && diffuseTexture->IsValid();
 }
 
-//这个也是Linear的，后续考虑把两个函数进行合并
 glm::vec3 Material::ComputeAlbedo(const glm::vec2& uv, float uvLod) const
 {
     const glm::vec3 kd = glm::clamp(diffuse, 0.0f, 1.0f);
@@ -61,6 +60,26 @@ glm::vec3 Material::ComputeEmissive(const glm::vec2 &uv, float uvLod) const
 {
     const glm::vec3 ke = glm::clamp(emissive, 0.0f, 1.0f);
     return HasDiffuseTexture() ? ke * diffuseTexture->SampleLinear(uv, uvLod) : ke;
+}
+
+MaterialColors Material::ComputeColors(const glm::vec2& uv, float uvLod) const
+{
+    if (HasDiffuseTexture())
+    {
+        const glm::vec3 texel = diffuseTexture->SampleLinear(uv, uvLod);
+        return {
+            diffuse * texel,
+            ambient * texel,
+            specular * texel,
+            emissive * texel
+        };
+    }
+    return {
+        diffuse,
+        ambient,
+        specular,
+        emissive
+    };
 }
 
 Color Material::ToVertexColor() const

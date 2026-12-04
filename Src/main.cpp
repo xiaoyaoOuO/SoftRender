@@ -1,10 +1,12 @@
+#include <algorithm>
 #include <charconv>
-#include <chrono>
-#include <cstdlib>
+#include <cmath>
 #include <filesystem>
 #include <iostream>
+#include <numeric>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "Utility/ObjLoader.h"
 #include "Utility/RenderCommon.h"
@@ -23,10 +25,16 @@ void PrintUsage(const char* executable)
         << "Options:\n"
         << "  --width <pixels>     Framebuffer width  (default: 1280)\n"
         << "  --height <pixels>    Framebuffer height (default: 720)\n"
-        << "  --threads <count>    CPU worker count (default: auto; 1 runs on the main thread)\n"
+        << "  --threads <count>    Render threads (auto: min(logical CPUs, 12), at least 1)\n"
+        << "                       1 uses the main thread; N > 1 starts N workers\n"
+        << "  --scene <name>       character (default) or iblgrid\n"
+        << "  --environment <dir>  Environment directory (default: assets/cubemap/GraceCathedral) or off\n"
+        << "  --ibl <mode>         full (default), diffuse, specular, or off (sky only)\n"
         << "  --headless           Use SDL's dummy video driver (no window)\n"
         << "  --snapshot <file>    Render the first frame to a binary PPM file, then exit\n"
-        << "  --benchmark <frames> Render N frames headless, print average ms/frame, then exit\n"
+        << "  --benchmark <frames> Warm up 15 frames, then time N headless frames at 1/60 s steps\n"
+        << "                       Prints average, P50/P95 and stage timings; excludes --snapshot\n"
+        << "  --diagnostics        Report per-frame rasterization and texture sampling counts\n"
         << "  --time <seconds>     Start the animation at the given time (>= 0, seconds);\n"
         << "                       makes --snapshot deterministic: same --time, same frame\n"
         << "  -h, --help           Show this help\n"
@@ -47,6 +55,13 @@ void RegisterExecutableDirectory(const char* executable)
     ObjLoader::AddSearchRoot(executablePath.parent_path().string());
 }
 
+template<class Integer>
+bool ParsePositiveInteger(std::string_view value, Integer& result)
+{
+    const auto parsed = std::from_chars(value.data(), value.data() + value.size(), result);
+    return parsed.ec == std::errc{} && parsed.ptr == value.data() + value.size() && result > 0;
+}
+
 } // 命名空间
 
 int main(int argc, char** argv)
@@ -54,34 +69,73 @@ int main(int argc, char** argv)
     ScreenConfig config;
 
     // 渲染管线调试开关（见 --help）
-    bool benchmarkRequested = false;
     int benchmarkFrames = 0;
-    unsigned threadCount = 0;
     WorldSettings settings;
 
     // --time：动画起始时刻（秒），用于确定性快照。
     float startTime = 0.0f;
-    bool startTimeSpecified = false;
 
     for (int i = 1; i < argc; ++i)
     {
-        const std::string argument = argv[i];
+        const std::string_view argument = argv[i];
 
-        if (argument == "--width" && i + 1 < argc)
+        if (argument == "--width" || argument == "--height" || argument == "--threads" || argument == "--benchmark")
         {
-            config.width = std::atoi(argv[++i]);
-        }
-        else if (argument == "--height" && i + 1 < argc)
-        {
-            config.height = std::atoi(argv[++i]);
-        }
-        else if (argument == "--threads" && i + 1 < argc)
-        {
-            const std::string_view value = argv[++i];
-            const auto parsed = std::from_chars(value.data(), value.data() + value.size(), threadCount);
-            if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() || threadCount == 0)
+            if (i + 1 >= argc)
             {
-                std::cerr << "Invalid thread count: '" << value << "' (expected a positive integer)\n";
+                std::cerr << "Missing value for " << argument << '\n';
+                return 1;
+            }
+            const std::string_view value = argv[++i];
+            const bool valid = argument == "--threads"
+                ? ParsePositiveInteger(value, settings.threadCount)
+                : ParsePositiveInteger(value, argument == "--width" ? config.width :
+                    argument == "--height" ? config.height : benchmarkFrames);
+            if (!valid)
+            {
+                std::cerr << "Invalid value for " << argument << ": '" << value << "' (expected a positive integer)\n";
+                return 1;
+            }
+        }
+        else if (argument == "--scene" || argument == "--environment" || argument == "--ibl")
+        {
+            if (i + 1 >= argc || std::string_view(argv[i + 1]).starts_with('-'))
+            {
+                std::cerr << "Missing value for " << argument << '\n';
+                return 1;
+            }
+            const std::string_view value = argv[++i];
+            if (argument == "--environment" && !value.empty())
+            {
+                settings.environmentDirectory = value;
+            }
+            else if (argument == "--scene" && value == "character")
+            {
+                settings.sceneKind = SceneKind::Character;
+            }
+            else if (argument == "--scene" && value == "iblgrid")
+            {
+                settings.sceneKind = SceneKind::IblGrid;
+            }
+            else if (argument == "--ibl" && value == "full")
+            {
+                settings.iblMode = IblMode::Full;
+            }
+            else if (argument == "--ibl" && value == "diffuse")
+            {
+                settings.iblMode = IblMode::Diffuse;
+            }
+            else if (argument == "--ibl" && value == "specular")
+            {
+                settings.iblMode = IblMode::Specular;
+            }
+            else if (argument == "--ibl" && value == "off")
+            {
+                settings.iblMode = IblMode::Off;
+            }
+            else
+            {
+                std::cerr << "Invalid value for " << argument << ": '" << value << "'\n";
                 return 1;
             }
         }
@@ -92,13 +146,6 @@ int main(int argc, char** argv)
         else if (argument == "--snapshot" && i + 1 < argc)
         {
             config.snapshotPath = argv[++i];
-        }
-        else if (argument == "--benchmark" && i + 1 < argc)
-        {
-            benchmarkRequested = true;
-            benchmarkFrames = std::atoi(argv[++i]);
-            // 基准测试只看渲染耗时，不需要可见窗口（也不希望受窗口 vsync 影响）。
-            config.headless = true;
         }
         else if (argument == "--time")
         {
@@ -116,7 +163,6 @@ int main(int argc, char** argv)
                           << "' (expected a non-negative number of seconds)\n";
                 return 1;
             }
-            startTimeSpecified = true;
         }
         else if (argument == "-h" || argument == "--help")
         {
@@ -131,18 +177,7 @@ int main(int argc, char** argv)
         }
     }
 
-    if (config.width <= 0 || config.height <= 0)
-    {
-        std::cerr << "Invalid framebuffer size: " << config.width << "x" << config.height << "\n";
-        return 1;
-    }
-
-    if (benchmarkRequested && benchmarkFrames <= 0)
-    {
-        std::cerr << "Invalid benchmark frame count: " << benchmarkFrames << "\n";
-        return 1;
-    }
-    if (benchmarkRequested && !config.snapshotPath.empty())
+    if (benchmarkFrames > 0 && !config.snapshotPath.empty())
     {
         // 快照模式渲染一帧就退出，与“连渲 N 帧取平均”的语义冲突。
         std::cerr << "--benchmark cannot be combined with --snapshot\n";
@@ -153,37 +188,12 @@ int main(int argc, char** argv)
 
     World world;
     // --time 也必须在 Initialize 之前设置：它决定动画起始时刻（首帧旋转 = 30°/s × time）。
-    if (startTimeSpecified)
-    {
-        world.SetStartTime(startTime);
-    }
+    world.SetStartTime(startTime);
 
     if (!world.Initialize(config, settings))
     {
         std::cerr << "Failed to initialize SoftRender.\n";
         return 1;
-    }
-
-    if (benchmarkRequested)
-    {
-        using Clock = std::chrono::steady_clock;
-
-        // 用固定步长驱动动画，避免把实际耗时反馈进场景状态；预热一帧，
-        // 让第一帧里的一次性开销（缓冲分配、SDL 纹理上传等）不计入平均值。
-        world.Tick(RenderCommon::World::BenchmarkDeltaTime);
-
-        const Clock::time_point startTime = Clock::now();
-        for (int frame = 0; frame < benchmarkFrames; ++frame)
-        {
-            world.Tick(RenderCommon::World::BenchmarkDeltaTime);
-        }
-        const double elapsedMilliseconds =
-            std::chrono::duration<double, std::milli>(Clock::now() - startTime).count();
-
-        std::cout << "Benchmark: " << benchmarkFrames << " frames in " << elapsedMilliseconds
-                  << " ms (" << (elapsedMilliseconds / static_cast<double>(benchmarkFrames))
-                  << " ms/frame)" << std::endl;
-        return 0;
     }
 
     world.Run();

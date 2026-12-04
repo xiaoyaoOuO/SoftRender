@@ -396,28 +396,24 @@ glm::vec3 Environment::SchlickFresnel(const glm::vec3 &F0, float nDotV, float ro
 glm::vec3 Environment::Shade(const glm::vec3& normal, const glm::vec3& view, float roughness,
                              const glm::vec3& albedo, float metallic) const
 {
-    glm::vec3 Kd,Ks; // 漫反射和镜面反射系数
     glm::vec3 specularLight(0.0f);
-    glm::vec3 diffuseLight(0.0f);
     const float nDotV = std::max(0.0f, glm::dot(normal, view));
+    const glm::vec3 F0 = glm::mix(glm::vec3(EnvironmentConfig::DielectricReflectance), albedo, metallic);
     if (!brdf.empty())
     {
         const glm::vec2 ab = SampleBrdf(nDotV, roughness);
-        // 根据金属度混合 F0，计算菲涅尔反射系数 Ks 和漫反射系数 Kd。
-        glm::vec3 F0 = glm::mix(glm::vec3(EnvironmentConfig::DielectricReflectance), albedo, metallic);
-        Ks = SchlickFresnel(F0, nDotV, roughness);
-        Kd = (1-metallic) * (glm::vec3(1.0f) - Ks);
-        // Split-sum BRDF 权重为 F0 * A + B
-        F0 = F0 * ab.x + glm::vec3(ab.y);
+        const glm::vec3 weight = F0 * ab.x + glm::vec3(ab.y);
         const FaceCoord reflection = Project((2.0f * nDotV) * normal - view);
-        specularLight = SampleSpecular(reflection, roughness) * F0;
+        specularLight = SampleSpecular(reflection, roughness) * weight;
     }
 
     if (diffuse.size == 0)
     {
         return specularLight;
     }
+    const glm::vec3 Ks = SchlickFresnel(F0, nDotV, roughness);
+    const glm::vec3 Kd = (1.0f - metallic) * (glm::vec3(1.0f) - Ks);
     const glm::vec3 irradiance = SampleCube(diffuse, Project(normal));
-    diffuseLight = irradiance * albedo * Kd;
+    const glm::vec3 diffuseLight = irradiance * albedo * Kd;
     return diffuseLight + specularLight;
 }

@@ -30,6 +30,17 @@ namespace WorldConfig = RenderCommon::World;
 
 namespace
 {
+    unsigned ResolveThreadCount(unsigned setting)
+    {
+        return setting == 0 ? std::clamp(std::thread::hardware_concurrency(), 1u, WorldConfig::DefaultThreadLimit)
+                            : setting;
+    }
+
+    void LogThreadCount(unsigned count)
+    {
+        std::cout << "World: CPU render threads: " << count << std::endl;
+    }
+
     // 材质名可能包含非 ASCII（中文）字符：Windows 控制台默认按 GBK 解释 UTF-8 字节会乱码，
     // 因此只在名字是纯可打印 ASCII 时才原样打印，否则用占位符。
     std::string DescribeMaterialName(const std::string& name)
@@ -100,17 +111,21 @@ bool World::Initialize(const ScreenConfig& config, const WorldSettings& settings
         return false;
     }
 
-    const unsigned defaultThreadCount = std::clamp(std::thread::hardware_concurrency(), 1u, WorldConfig::DefaultThreadLimit);
-    const int threadError = workers.Start(settings.threadCount == 0 ? defaultThreadCount : settings.threadCount);
-    if (threadError != 0)
+    const unsigned requested = ResolveThreadCount(settings.threadCount);
+    const int error = workers.Start(requested);
+    if (error != 0)
     {
-        std::cerr << "World: failed to start pthread workers: " << std::strerror(threadError) << "\n";
+        std::cerr << "World: failed to start " << requested << " render threads: " << std::strerror(error) << "\n";
         if (settings.threadCount != 0)
         {
             return false;
         }
     }
-    std::cout << "World: CPU render threads: " << std::max<std::size_t>(1, workers.GetWorkerCount()) << "\n";
+    threadSetting = settings.threadCount;
+    activeThreadCount = error == 0 ? requested : 1;
+    pendingThreadCount.reset();
+    threadError.clear();
+    LogThreadCount(activeThreadCount);
 
     rasterizer.Resize(screen.GetWidth(), screen.GetHeight());
 
@@ -119,11 +134,12 @@ bool World::Initialize(const ScreenConfig& config, const WorldSettings& settings
     camera.SetAspectRatio(static_cast<float>(screen.GetWidth()) / static_cast<float>(screen.GetHeight()));
 
     std::string environmentDetails;
+    environment.reset();
+    skyBackground = {};
     LoadEnvironment(environmentDirectory, false, environmentDetails);
 
-    // --time：让动画从指定时刻开始（首帧旋转角 = 30°/s × startTime）。
-    elapsedTime = startTimeSpecified ? startTime : 0.0f;
-    firstTick = true;
+    constexpr float period = 360.0f / WorldConfig::ROTATION_SPEED_DEGREES;
+    elapsedTime = std::fmod(startTime, period);
 
     // 窗口标题里的程序名来自 ScreenConfig；帧率会在统计窗口结束时追加到它右侧。
     baseWindowTitle = config.title;
@@ -131,9 +147,48 @@ bool World::Initialize(const ScreenConfig& config, const WorldSettings& settings
     BuildScene();
     if (!config.headless && config.snapshotPath.empty())
     {
-        editor = std::make_unique<SceneEditor>();
+        editor = std::make_unique<SceneEditor>(*this);
     }
     return true;
+}
+
+// 处理线程数变更请求（来自 GUI 或命令行参数）。
+void World::ApplyPendingThreadCount()
+{
+    if (!pendingThreadCount)
+    {
+        return;
+    }
+    const unsigned setting = *pendingThreadCount;
+    pendingThreadCount.reset();
+    const unsigned requested = ResolveThreadCount(setting);
+    unsigned nextSetting = setting;
+    unsigned nextCount = requested;
+    threadError.clear();
+
+    if (requested != activeThreadCount)
+    {
+        if (const int error = workers.Start(requested); error != 0)
+        {
+            const int restoreError = workers.Start(activeThreadCount);
+            threadError = "Could not start " + std::to_string(requested) + " render threads: " + std::strerror(error);
+            nextSetting = threadSetting;
+            nextCount = activeThreadCount;
+            if (restoreError != 0)
+            {
+                threadError += ". Restore failed: ";
+                threadError += std::strerror(restoreError);
+                threadError += ". Rendering on the main thread.";
+                nextSetting = 1;
+                nextCount = 1;
+            }
+            std::cerr << "World: " << threadError << '\n';
+        }
+        LogThreadCount(nextCount);
+    }
+
+    threadSetting = nextSetting;
+    activeThreadCount = nextCount;
 }
 
 bool World::LoadEnvironment(const std::filesystem::path& directory, bool requireSky, std::string& details)
@@ -232,7 +287,6 @@ void World::SetStartTime(float seconds)
 {
     // 解析层的非法值（负数/非数字）已在 main.cpp 拒绝；这里再做一次防御性钳制。
     startTime = seconds >= 0.0f ? seconds : 0.0f;
-    startTimeSpecified = true;
 }
 
 void World::UpdateFrameStatistics(float frameSeconds)
@@ -282,19 +336,14 @@ void World::Tick(float deltaTime)
         return;
     }
 
-    // --time 指定起始时刻时，首帧严格停在起始时刻（不叠加启动瞬间测到的
-    // 极小 delta），这样同一时刻的快照才能逐像素复现；默认路径行为不变。
-    if (!(startTimeSpecified && firstTick))
-    {
-        elapsedTime += deltaTime;
-    }
-    firstTick = false;
+    elapsedTime += deltaTime;
 
     if (editor)
     {
         SDL_Texture* frameTexture = screen.BeginEditorFrame();
         editor->Draw(*this, frameTexture, rasterizer.GetWidth(), rasterizer.GetHeight());
     }
+    ApplyPendingThreadCount();
 
     PrepareTriangles();
 
@@ -313,7 +362,9 @@ void World::Tick(float deltaTime)
     shaderPass.SetFXAAParameters(width, height,
         rasterizer.dirtyMinX, rasterizer.dirtyMaxX, rasterizer.dirtyMinY, rasterizer.dirtyMaxY, background);
     const Environment* ibl = environment && environment->HasIbl() ? environment.get() : nullptr;
-    shaderPass.HandleLight(rasterizer, lights, camera.GetPosition(), lightConfig, workers, ibl);
+    shaderPass.Shade(rasterizer, lights, camera.GetPosition(), lightConfig, workers, ibl);
+
+    shaderPass.ApplyAntiAliasing(workers);
 
     screen.Present(shaderPass.GetColorBuffer());
 }

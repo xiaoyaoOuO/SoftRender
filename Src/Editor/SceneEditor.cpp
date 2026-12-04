@@ -10,8 +10,10 @@
 
 #include <algorithm>
 #include <cfloat>
+#include <charconv>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdint>
 #include <exception>
 #include <string_view>
@@ -185,7 +187,8 @@ std::string MaterialLabel(const Material& material, std::size_t index)
 }
 } // namespace
 
-SceneEditor::SceneEditor()
+SceneEditor::SceneEditor(const World& world)
+    : autoThreads(world.GetThreadSetting() == 0)
 {
     ConfigureStyle();
     assets.Scan();
@@ -221,6 +224,7 @@ void SceneEditor::Draw(World& world, SDL_Texture* frameTexture, int renderWidth,
     DrawViewport(frameTexture, renderWidth, renderHeight, {available.x - leftWidth - rightWidth - 2 * gap, height});
     ImGui::SameLine();
     ImGui::BeginChild("Inspector", {rightWidth, height}, PanelFlags);
+    DrawRenderThreads(world);
     DrawInspector(world);
     ImGui::EndChild();
 
@@ -240,6 +244,32 @@ void SceneEditor::Draw(World& world, SDL_Texture* frameTexture, int renderWidth,
         }
     }
     ImGui::End();
+}
+
+void SceneEditor::DrawRenderThreads(World& world)
+{
+    ImGui::SeparatorText("Render Threads");
+    ImGui::Text("Active: %u (%s)", world.GetActiveThreadCount(),
+                world.GetThreadSetting() == 0 ? "Auto" : "Manual");
+    ImGui::Checkbox("Auto", &autoThreads);
+    ImGui::BeginDisabled(autoThreads);
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    ImGui::InputText("##threadCount", manualThreads.data(), manualThreads.size(), ImGuiInputTextFlags_CharsDecimal);
+    ImGui::EndDisabled();
+    const std::string_view value(manualThreads.data());
+    unsigned count = 0;
+    const auto parsed = std::from_chars(value.data(), value.data() + value.size(), count);
+    const bool valid = parsed.ec == std::errc{} && parsed.ptr == value.data() + value.size() && count > 0;
+    ImGui::BeginDisabled(!autoThreads && !valid);
+    if (ImGui::Button("Apply Threads"))
+    {
+        world.RequestThreadCount(autoThreads ? 0 : count);
+    }
+    ImGui::EndDisabled();
+    if (!world.GetThreadError().empty())
+    {
+        ImGui::TextWrapped("%s", world.GetThreadError().c_str());
+    }
 }
 
 void SceneEditor::SelectObject(const std::shared_ptr<Object>& object)

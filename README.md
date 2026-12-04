@@ -64,6 +64,7 @@ cmake --build --preset mingw64-release --target run
 - 左侧 **Scene Objects** 列出当前场景的物体。选中物体后可在右侧编辑，也可用 **Unload Object** 将它移出场景。
 - 左侧 **Assets** 递归识别 `assets/` 里的 OBJ 和具备六张天空盒 JPEG 的目录。`Refresh` 重新扫描，**Load Object** 在后台读取所选 OBJ，并将新实例放到当前相机前方。**Skybox** 同时切换画面背景及其 IBL 数据，**Off** 关闭两者。
 - 右侧 **Inspector** 可调位置、欧拉角、缩放，以及 OBJ 实际引用的各组材质。拖动数值即可预览，双击数值可直接输入。手动编辑 Mary 的旋转后，她会停在指定朝向。
+- 右侧 **Render Threads** 显示实际线程数和当前模式。勾选 **Auto**，或取消勾选并输入正整数，再点 **Apply Threads**。设置从下一批渲染任务起生效，仅作用于本次运行。切换失败时会显示错误和实际生效值。
 - 材质支持编辑 Ka、Kd、Ks、Ke、光泽度、粗糙度和金属度。可在 **Diffuse Texture** 输入图片路径并加载或清除当前漫反射贴图。编辑内容保留在当前运行会话中。
 
 命令行参数：
@@ -71,17 +72,22 @@ cmake --build --preset mingw64-release --target run
 | 参数 | 说明 |
 | --- | --- |
 | `--width <px>` / `--height <px>` | 内部分辨率（默认 1280x720），窗口可自由拉伸缩放 |
-| `--threads <N>` | CPU 工作线程数，默认取逻辑处理器数与 12 中较小的值。传入 1 时在主线程渲染 |
+| `--threads <N>` | 必须是正整数。省略时取逻辑处理器数与 12 中较小的值，至少为 1。1 表示主线程渲染（0 个 pthread 工作线程），大于 1 时创建 N 个工作线程，可超过 12 |
 | `--environment <目录\|off>` | 指定启动环境目录，默认 `assets/cubemap/GraceCathedral`。`off` 关闭天空盒和 IBL |
 | `--ibl <full\|diffuse\|specular\|off>` | 选择 IBL 分量，默认 `full`。`diffuse` 读取漫反射贴图，`specular` 读取镜面预过滤贴图和 BRDF LUT，`off` 只加载天空盒 |
 | `--scene <character\|iblgrid>` | 场景类型，默认 `character`（Mary、地面与平行光）。`iblgrid` 是 IBL 演示场景：3 行 8 列金属球，从左到右粗糙度 0 → 1，背景为环境天空盒 |
 | `--headless` | 使用 SDL 的 dummy 视频驱动，不弹窗（适合 CI / 无桌面环境） |
 | `--snapshot <file.ppm>` | 渲染第一帧并保存为二进制 PPM（P6），然后退出 |
 | `--time <seconds>` | 动画起始时刻（秒，≥0）：首帧旋转角 = 30°/s × time。用于确定性快照 |
-| `--benchmark <frames>` | headless 连渲 N 帧并打印平均毫秒/帧，然后退出（不能与 `--snapshot` 同用） |
+| `--benchmark <frames>` | 无窗口预热 15 帧，再以固定 1/60 秒动画步长计时 N 帧（不能与 `--snapshot` 同用）。输出完整帧和 CPU 渲染的均值、P50、P95，以及各阶段均值 |
+| `--diagnostics` | 按帧输出光栅覆盖、深度更新、可见片元、行带、获胜索引缓冲占用和材质贴图采样统计 |
 | `-h`, `--help` | 帮助 |
 
 > 快照写盘失败（例如目标目录不存在）时进程退出码为 `1`，成功为 `0`，方便 CI/脚本判定。
+
+启动日志中的 `World: CPU render threads` 是实际线程数。显式线程数创建失败时退出，自动配置失败时回退到主线程。基准报告首行同时列出分辨率、场景、实际线程数、模型及贴图加载数量、天空盒状态和实际可用的 IBL 分量。
+
+基准预热保持初始姿态。CPU 渲染时间从几何准备开始，到 FXAA 完成时结束。完整帧还包括事件处理和呈现。颜色初始化阶段包含天空背景的更新和拷贝。P50、P95 按排序后的最近秩取值。诊断运行会增加逐像素统计开销，测性能时省略 `--diagnostics`。
 
 无窗口截图（可用于自动化验证）：
 ```powershell
@@ -158,11 +164,10 @@ python tools/bake_ibl.py assets/cubemap/GraceCathedral
   - **LOD 由屏幕空间 UV 导数解析计算**（在光栅化阶段用透视校正属性的重心坐标导数
     求出 `du/dx`、`dv/dx` 等，取 `lod = log2(max texel/像素)`），所以贴图缩小时不再
     出现闪烁/摩尔纹；退化 UV（导数为 0）自然落在 lod 0。
-  - `Material`（`Include/Material/Material.h`）持有 `Ka/Kd/Ks/Ns`、`map_Kd` 声明路径和
-    解码后的贴图（`shared_ptr<Texture2D>`）；`ComputeAlbedo(顶点色, uv, lod) = 顶点色 × 贴图采样`
-    （无贴图时退化为顶点色）。
+  - `Material::ComputeColors` 对每个可见的带贴图片元采样一次 `map_Kd`，再分别乘以钳制到
+    `[0, 1]` 的 `Kd`、`Ka`、`Ks` 和 `Ke`。没有有效贴图时直接使用这些系数。没有材质的片元使用顶点色作为基色。
   - 贴图**按材质绑定**（不是按物体）：`ObjLoader` 解析完成后只对“被三角形引用且声明了
-    `map_Kd`”的材质解码贴图（同路径去重共享），加载失败只 warning 并回退顶点色。
+    `map_Kd`”的材质解码贴图（同路径去重共享），加载失败会记录警告并使用材质系数。
     `assets/mary/mary.mtl` 已补回缺失的 `newmtl MC003_Kozakura_Mari` + `map_Kd`；
     围裙中央 「202」 贴片（材质 `材质`，UV 退化）不挂贴图，继续走 `Kd` 纯色路径。
   - `ObjLoader` 在解析 `vt` 时统一做一次 `v = 1 - v`（OBJ/OpenGL 的 `v` 以图像底部为
@@ -171,18 +176,18 @@ python tools/bake_ibl.py assets/cubemap/GraceCathedral
   （平移 -> 旋转 XYZ -> 缩放，与 `Triangle` 一致）并返回世界空间顶点；`Vertex::operator*`
   用逆转置（法线矩阵）同步变换法线，因此光照在非均匀缩放下也正确。`Object` 提供
   `GetTriangleMaterial(i)`（默认 `nullptr`），`Model` 用面级材质下标查表实现。
-- **场景**：`World::BuildScene` 只加载角色 `assets/mary/mary.obj`，放在场景正中间
+- **场景**：默认场景加载角色 `assets/mary/mary.obj`，放在场景正中间
   （x = 0、相机前方 z = -5.2，脚底 y ≈ -1.70），并绕 Y 轴缓慢旋转（30°/s；
   配合 `--time` 可确定性复现首帧角度）。角色脚底有一块 24x24 的地面 `Plane`
   （水平、法线 +Y，只接收阴影、不参与阴影投射），地面比相机视野大，视锥外的部分
   由裁剪管线处理。直接光是一盏白色**平行光**（传播方向 (0.55, -1, -0.45)，即从左前
-  上方照下来），专门用于测试 shadow map。角色模型加载失败时回退到彩色测试三角形并
-  在控制台报错；成功时打印模型的三角形数、包围盒以及每个材质的 `map_Kd`/贴图尺寸
+  上方照下来），专门用于测试 shadow map。角色模型加载失败时在控制台报错并继续渲染地面。
+  加载成功时打印模型的三角形数、包围盒以及每个材质的 `map_Kd`/贴图尺寸
   摘要，便于确认资源是否加载成功。
 - **光栅化管线**：模型矩阵 → 视图投影矩阵 → **6 平面视锥裁剪**（Sutherland-Hodgman，
-  在齐次裁剪空间里做，w 未除；`Include/Pipeline/Clipper.h`）→ 扇形三角化 → 透视除法 →
-  视口变换 → 包围盒遍历 + 边函数重心坐标 → 深度测试 → 颜色/法线/UV 插值（法线、UV 用
-  `inv_w` 透视校正）→ 片段（世界位置/法线/UV/材质/顶点色）→ Blinn-Phong 光照（含 shadow
+  在齐次裁剪空间里做，w 未除，实现在 `Include/Utility/Clipper.h`）→ 扇形三角化 → 透视除法 →
+  视口变换 → 按行带遍历包围盒、计算覆盖和深度、记录每像素的获胜三角形 → 为获胜像素
+  插值顶点色、世界位置和法线，带贴图片元同时计算 UV 和 LOD → Blinn-Phong 光照（含 shadow
   map）→ 颜色缓冲。裁剪保证地面这种比视野大的几何不会因为“有顶点在 NDC 外就丢弃整个
   三角形”而消失；光栅化通过 `area` 的符号同时支持顺、逆时针两种绕序。
 - **光照与阴影**：`ShaderPass` 负责光照与阴影。
@@ -201,7 +206,7 @@ python tools/bake_ibl.py assets/cubemap/GraceCathedral
     一个 1-tap 快速路径。最后只把可见度乘到漫反射与镜面反射上（环境光不受阴影影响）。
     点光/聚光需要 cube shadow map，尚未实现。
 - **CPU 并行**：pthread 常驻线程池负责变换、裁剪、主光栅化、光照和 FXAA。
-  光栅化时，每条行带独立维护深度与紧凑片元列表，带内保留三角形提交顺序。
+  每条行带由一个任务处理，按提交顺序做深度测试。等深度时由先提交的面胜出。
   主线程完成阴影贴图生成和 SDL 操作。
 - **抗锯齿与后处理**：
   - `FillIsolatedBackgroundHoles()`：模型由多个分离壳体拼成，接缝处可能留下 1px
@@ -214,7 +219,7 @@ python tools/bake_ibl.py assets/cubemap/GraceCathedral
   `SoftRender | FPS 23.0  43.5 ms`（0.5s 滑动窗口统计）；每完成一个统计窗口才用
   `SDL_SetWindowTitle` 更新一次，标题文本不变时不重复调用 SDL。统计数据只进标题栏，
   不写进 CPU 颜色缓冲，所以 `--snapshot` 的 PPM 不受影响，画面里也不再有任何 HUD 叠加。
-- **调试开关**：`--time`（确定性首帧时刻）、`--benchmark <N>`（headless 连渲取平均 ms/帧）。
+- **调试开关**：`--time` 设置确定性首帧时刻，`--benchmark <N>` 预热后统计帧耗时，`--diagnostics` 输出逐帧计数。
 
 ## 已知限制 / 下一步
 
@@ -242,6 +247,6 @@ python tools/bake_ibl.py assets/cubemap/GraceCathedral
   归一化缺陷已修（Kd 以 [0,1] 存入顶点色），因此围裙「202」现在显示为蓝色。
   模型里还有约 1500 个三角形 UV 面积小于 1 个纹素（Blender 导出瑕疵），它们会采样到
   贴图上相近的像素，属于资产问题，渲染器只能尽量让结果稳定（mip 后基本不可见）。
-- 性能：用 `--width 1920 --height 1080 --time 0 --benchmark 30` 在同一场景上短测平均帧时间。
+- 性能：用 `--width 1920 --height 1080 --time 0 --benchmark 90` 在同一场景上对比阶段耗时、完整帧和 CPU 渲染的均值及 P95。
   通过 `--threads` 切换工作线程数以比较效果。开销主要随屏幕覆盖像素数增长。
 - `SDL2.dll` 会随构建自动复制；若手动移动 exe，请把它一起带走。

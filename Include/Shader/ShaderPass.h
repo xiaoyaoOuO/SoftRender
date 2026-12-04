@@ -16,6 +16,12 @@ class PthreadPool;
 class Rasterizer;
 class Environment;
 
+struct ShadingDiagnostics
+{
+    std::size_t texturedFragments = 0;
+    std::size_t textureSamples = 0;
+};
+
 /// @brief ShaderPass 类表示一个着色器渲染通道，负责处理特定的渲染阶段或效果。
 class ShaderPass
 {
@@ -23,16 +29,17 @@ public:
     // 阴影贴图边长。固定常量，不再随 framebuffer 尺寸变化
     static constexpr int SHADOW_MAP_SIZE = RenderCommon::Shadow::MapSize;
 
-    void HandleLight(const Rasterizer& rasterizer, const std::vector<Light>& lights,
+    void Shade(const Rasterizer& rasterizer, const std::vector<Light>& lights,
         const glm::vec3& cameraPosition, const WorldLightConfig& lightConfig, PthreadPool& workers,
         const Environment* environment = nullptr);
     void SetFXAAParameters(int width, int height,
         int dirtyMinX, int dirtyMaxX, int dirtyMinY, int dirtyMaxY,
         std::span<const glm::u8vec4> background = {});
+    void ApplyAntiAliasing(PthreadPool& workers);
 
     const std::vector<glm::u8vec4>& GetColorBuffer() const { return colorBuffer; }
 
-    ///@brief 为所有平行光生成阴影贴图。必须在 HandleLight 之前调用。
+    ///@brief 为所有平行光生成阴影贴图。必须在 Shade 之前调用。
     ///@param lights - 场景中的光源列表。
     ///@param casterTriangles - 只包含投射者（Object::CastsShadow() 为 true 的物体），用于拟合包围球和深度通道的光栅化。
     ///@note 点光源 / 聚光灯需要 cube shadow map，目前不生成阴影（它们的阴影贴图保持无效）。
@@ -44,7 +51,6 @@ private:
     void ShadeFragments(const std::vector<std::pair<std::size_t, Fragment>>& fragments,
         const std::vector<Light>& lights, const glm::vec3& cameraPosition,
         const WorldLightConfig& lightConfig,const Environment* environment);
-    void ApplyAntiAliasing(PthreadPool& workers);
 
     // PCF 采样核规模：每个像素 8 个 Vogel 盘采样点 + 16 种预旋转角度。
     static constexpr int PCF_TAP_COUNT = RenderCommon::Shadow::PcfTapCount;

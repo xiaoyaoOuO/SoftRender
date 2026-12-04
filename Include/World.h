@@ -10,6 +10,7 @@
 #include "Utility/PthreadPool.h"
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -32,7 +33,7 @@ struct SceneObject
 
 struct WorldSettings
 {
-    unsigned short threadCount = 0; // 0 表示自动选择线程数
+    unsigned threadCount = 0; // 0 表示自动选择线程数
     std::string environmentDirectory = "assets/cubemap/GraceCathedral";
     IblMode iblMode = IblMode::Full;
     SceneKind sceneKind = SceneKind::Character;
@@ -60,6 +61,10 @@ public:
     const std::vector<SceneObject>& GetObjects() const { return objects; }
     void AddModel(std::string name, std::shared_ptr<Model> model);
     void RemoveObject(const Object& object);
+    unsigned GetThreadSetting() const { return threadSetting; }
+    unsigned GetActiveThreadCount() const { return activeThreadCount; }
+    const std::string& GetThreadError() const { return threadError; }
+    void RequestThreadCount(unsigned count) { pendingThreadCount = count; }
 
     bool SwitchSkybox(const std::filesystem::path& directory, std::string& details);
     const std::filesystem::path& GetEnvironmentDirectory() const { return environmentDirectory; }
@@ -78,6 +83,7 @@ private:
     std::string FormatWindowTitle() const;
 
     void PrepareTriangles();
+    void ApplyPendingThreadCount();
 
     std::vector<SceneObject> objects;
 
@@ -101,8 +107,6 @@ private:
     float elapsedTime = 0.0f; // 自第一帧起累计的秒数，用于驱动动画。
     
     float startTime = 0.0f;          // --time 指定的起始时刻（秒）。
-    bool startTimeSpecified = false; // 是否调用过 SetStartTime（--time）。
-    bool firstTick = true;           // 首帧标记：--time 时首帧严格停在起始时刻。
     
     double statisticsWindowSeconds = 0.0;  // 当前统计窗口内累计的真实帧时长（秒）。
     int statisticsWindowFrames = 0;        // 当前统计窗口内的帧数。
@@ -121,4 +125,8 @@ private:
     std::vector<std::array<VertexOut, 3>> ndcTriangles;
     std::vector<std::vector<std::array<VertexOut, 3>>> clippedBatches;
     PthreadPool workers;
+    unsigned threadSetting = 0;
+    unsigned activeThreadCount = 1;
+    std::optional<unsigned> pendingThreadCount;
+    std::string threadError;
 };

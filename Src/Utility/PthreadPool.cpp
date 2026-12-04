@@ -1,6 +1,9 @@
 #include "Utility/PthreadPool.h"
 
 #include <algorithm>
+#include <cerrno>
+#include <new>
+#include <stdexcept>
 
 PthreadPool::~PthreadPool()
 {
@@ -18,7 +21,14 @@ int PthreadPool::Start(std::size_t workerCount)
         return 0;
     }
 
-    threads.reserve(workerCount);
+    try
+    {
+        threads.reserve(workerCount);
+    }
+    catch (...)
+    {
+        return ENOMEM;
+    }
     for (std::size_t i = 0; i < workerCount; ++i)
     {
         pthread_t thread;
@@ -54,7 +64,11 @@ void PthreadPool::Stop()
 
 void PthreadPool::Run(std::size_t count, const std::function<void(std::size_t)>& task)
 {
-    if (threads.empty() || count <= 1)
+    if (count == 0)
+    {
+        return;
+    }
+    if (threads.empty())
     {
         for (std::size_t index = 0; index < count; ++index)
         {

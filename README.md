@@ -79,7 +79,6 @@ cmake --build --preset mingw64-release --target run
 | `--headless` | 使用 SDL 的 dummy 视频驱动，不弹窗（适合 CI / 无桌面环境） |
 | `--snapshot <file.ppm>` | 渲染第一帧并保存为二进制 PPM（P6），然后退出 |
 | `--time <seconds>` | 动画起始时刻（秒，≥0）：首帧旋转角 = 30°/s × time。用于确定性快照 |
-| `--benchmark <frames>` | 无窗口预热 15 帧，再以固定 1/60 秒动画步长计时 N 帧（不能与 `--snapshot` 同用）。输出完整帧和 CPU 渲染的均值、P50、P95，以及各阶段均值 |
 | `--diagnostics` | 按帧输出光栅覆盖、深度更新、可见片元、行带、获胜索引缓冲占用和材质贴图采样统计 |
 | `-h`, `--help` | 帮助 |
 
@@ -219,7 +218,7 @@ python tools/bake_ibl.py assets/cubemap/GraceCathedral
   `SoftRender | FPS 23.0  43.5 ms`（0.5s 滑动窗口统计）；每完成一个统计窗口才用
   `SDL_SetWindowTitle` 更新一次，标题文本不变时不重复调用 SDL。统计数据只进标题栏，
   不写进 CPU 颜色缓冲，所以 `--snapshot` 的 PPM 不受影响，画面里也不再有任何 HUD 叠加。
-- **调试开关**：`--time` 设置确定性首帧时刻，`--benchmark <N>` 预热后统计帧耗时，`--diagnostics` 输出逐帧计数。
+- **调试开关**：`--time` 设置确定性首帧时刻，`--diagnostics` 输出逐帧计数。
 
 ## 已知限制 / 下一步
 
@@ -247,6 +246,6 @@ python tools/bake_ibl.py assets/cubemap/GraceCathedral
   归一化缺陷已修（Kd 以 [0,1] 存入顶点色），因此围裙「202」现在显示为蓝色。
   模型里还有约 1500 个三角形 UV 面积小于 1 个纹素（Blender 导出瑕疵），它们会采样到
   贴图上相近的像素，属于资产问题，渲染器只能尽量让结果稳定（mip 后基本不可见）。
-- 性能：用 `--width 1920 --height 1080 --time 0 --benchmark 90` 在同一场景上对比阶段耗时、完整帧和 CPU 渲染的均值及 P95。
+- 性能基准测试按 [Agent.md](Agent.md) 在 Temp 副本中进行。
   通过 `--threads` 切换工作线程数以比较效果。开销主要随屏幕覆盖像素数增长。
 - `SDL2.dll` 会随构建自动复制；若手动移动 exe，请把它一起带走。

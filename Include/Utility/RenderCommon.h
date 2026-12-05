@@ -16,7 +16,6 @@ namespace RenderCommon
     namespace World
     {
         inline constexpr unsigned DefaultThreadLimit = 12;
-        inline constexpr float BenchmarkDeltaTime = 1.0f / 60.0f;
 
         // 角色绕自身 Y 轴旋转的角速度（度/秒）。
         inline constexpr float ROTATION_SPEED_DEGREES = 30.0f;
@@ -126,7 +125,14 @@ namespace RenderCommon
 
     namespace Fxaa
     {
-        inline constexpr float TapWeights[] = {1.0f, 2.0f, 3.0f, 2.0f, 1.0f};
+        // 亮度沿用 sRGB8 的 0..255 标度。
+        inline constexpr float MinimumContrast = 10.0f;
+        inline constexpr float RelativeContrast = 0.125f;
+        inline constexpr int SearchRadius = 8;
+        inline constexpr float EndpointGradient = 0.25f;
+        inline constexpr float ThinFeatureGradientRatio = 0.5f;
+        inline constexpr float MaxSubpixelBlend = 0.20f;
+        inline constexpr int RowsPerTask = 16;
     }
 
     namespace Environment

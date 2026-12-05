@@ -89,13 +89,12 @@ private:
     int width = 0;
     int height = 0;
 
-    // 本帧已写片元的像素包围盒（用于把裂缝修补/抗锯齿限制在模型覆盖区域，
-    // 避免对整屏 92 万像素做全量后处理）。空包围盒时 max < min。
+    // 本帧已写片元的像素包围盒，用于限制 FXAA 的写入区域。空包围盒时 max < min。
     int dirtyMinX = 0;
     int dirtyMaxX = -1;
     int dirtyMinY = 0;
     int dirtyMaxY = -1;
-    // 后处理复用的缓冲（在 Resize 里分配，避免每帧堆分配）。
+    // 后处理缓冲随帧缓冲尺寸分配，供各帧复用。
     std::vector<float> aaSamples;          // 亮度
     std::vector<glm::u8vec4> aaResult;     // 抗锯齿输出副本
     std::vector<ShadowMap> shadowMaps;     // 与 lights 一一对应（下标相同）

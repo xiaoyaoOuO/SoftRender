@@ -1,12 +1,8 @@
-#include <algorithm>
 #include <charconv>
-#include <cmath>
 #include <filesystem>
 #include <iostream>
-#include <numeric>
 #include <string>
 #include <string_view>
-#include <vector>
 
 #include "Utility/ObjLoader.h"
 #include "Utility/RenderCommon.h"
@@ -32,8 +28,6 @@ void PrintUsage(const char* executable)
         << "  --ibl <mode>         full (default), diffuse, specular, or off (sky only)\n"
         << "  --headless           Use SDL's dummy video driver (no window)\n"
         << "  --snapshot <file>    Render the first frame to a binary PPM file, then exit\n"
-        << "  --benchmark <frames> Warm up 15 frames, then time N headless frames at 1/60 s steps\n"
-        << "                       Prints average, P50/P95 and stage timings; excludes --snapshot\n"
         << "  --diagnostics        Report per-frame rasterization and texture sampling counts\n"
         << "  --time <seconds>     Start the animation at the given time (>= 0, seconds);\n"
         << "                       makes --snapshot deterministic: same --time, same frame\n"
@@ -68,8 +62,6 @@ int main(int argc, char** argv)
 {
     ScreenConfig config;
 
-    // 渲染管线调试开关（见 --help）
-    int benchmarkFrames = 0;
     WorldSettings settings;
 
     // --time：动画起始时刻（秒），用于确定性快照。
@@ -79,7 +71,7 @@ int main(int argc, char** argv)
     {
         const std::string_view argument = argv[i];
 
-        if (argument == "--width" || argument == "--height" || argument == "--threads" || argument == "--benchmark")
+        if (argument == "--width" || argument == "--height" || argument == "--threads")
         {
             if (i + 1 >= argc)
             {
@@ -89,8 +81,7 @@ int main(int argc, char** argv)
             const std::string_view value = argv[++i];
             const bool valid = argument == "--threads"
                 ? ParsePositiveInteger(value, settings.threadCount)
-                : ParsePositiveInteger(value, argument == "--width" ? config.width :
-                    argument == "--height" ? config.height : benchmarkFrames);
+                : ParsePositiveInteger(value, argument == "--width" ? config.width : config.height);
             if (!valid)
             {
                 std::cerr << "Invalid value for " << argument << ": '" << value << "' (expected a positive integer)\n";
@@ -175,13 +166,6 @@ int main(int argc, char** argv)
             PrintUsage(argv[0]);
             return 1;
         }
-    }
-
-    if (benchmarkFrames > 0 && !config.snapshotPath.empty())
-    {
-        // 快照模式渲染一帧就退出，与“连渲 N 帧取平均”的语义冲突。
-        std::cerr << "--benchmark cannot be combined with --snapshot\n";
-        return 1;
     }
 
     RegisterExecutableDirectory(argv[0]);

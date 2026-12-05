@@ -558,131 +558,185 @@ void ShaderPass::ShadeFragments(const std::vector<std::pair<std::size_t, Fragmen
     }
 }
 
+namespace
+{
+struct FxaaEndpoint
+{
+    int distance = 0;
+    float lumaDelta = 0.0f;
+};
+
+FxaaEndpoint FindFxaaEndpoint(const float* center, const float* across,
+    std::ptrdiff_t step, int limit, float edgeLuma, float threshold)
+{
+    for (int distance = 1; distance <= limit; ++distance)
+    {
+        const std::ptrdiff_t offset = step * distance;
+        // 搜索位置在边缘两侧像素的正中，亮度由这两个像素等权插值得到。
+        const float delta = 0.5f * (center[offset] + across[offset]) - edgeLuma;
+        if (std::abs(delta) >= threshold)
+        {
+            return {distance, delta};
+        }
+    }
+    return {};
+}
+} // namespace
+
 void ShaderPass::ApplyAntiAliasing(PthreadPool& workers)
 {
-    // FXAA 简化版（后处理）：只在亮度局部对比明显的像素上工作，先判断主边缘方向，
-    // 再沿边缘方向做 1-2-3-2-1 的 5 抽头加权平均，按对比强度混合回原色。
-    // 成本是一次 O(像素数) 的遍历，远低于 MSAA/SSAA；能显著减轻轮廓锯齿与旋转时的
-    // 边缘“爬行”（闪烁）。
-    if (width < 3 || height < 3 || dirtyMaxX < dirtyMinX)
+    namespace Fxaa = RenderCommon::Fxaa;
+    if (width <= 0 || height <= 0 || dirtyMaxX < dirtyMinX || dirtyMaxY < dirtyMinY)
     {
         return;
     }
 
-    const std::size_t rowStride = static_cast<std::size_t>(width);
-
-    // 只在模型包围盒附近一圈内工作：背景是大片纯色，远离轮廓的像素不可能有锯齿。
-    const int scanMinX = std::max(1, dirtyMinX - 1);
-    const int scanMaxX = std::min(width - 2, dirtyMaxX + 1);
-    const int scanMinY = std::max(1, dirtyMinY - 1);
-    const int scanMaxY = std::min(height - 2, dirtyMaxY + 1);
+    const int scanMinX = std::max(0, dirtyMinX - 1);
+    const int scanMaxX = std::min(width - 1, dirtyMaxX + 1);
+    const int scanMinY = std::max(0, dirtyMinY - 1);
+    const int scanMaxY = std::min(height - 1, dirtyMaxY + 1);
     if (scanMinX > scanMaxX || scanMinY > scanMaxY)
     {
         return;
     }
 
-    // 亮度（Rec.601）只需覆盖扫描范围外扩 2 像素（5 抽头会读到邻居）。
-    const int lumaMinX = std::max(0, scanMinX - 2);
-    const int lumaMaxX = std::min(width - 1, scanMaxX + 2);
-    const int lumaMinY = std::max(0, scanMinY - 2);
-    const int lumaMaxY = std::min(height - 1, scanMaxY + 2);
-    workers.RunRanges(lumaMaxY - lumaMinY + 1, 16, [&](std::size_t begin, std::size_t end) {
+    // 写入区域只扩一像素。搜索沿一个轴走最多八格，并跨另一个轴读相邻像素。
+    constexpr int readPadding = Fxaa::SearchRadius;
+    const int lumaMinX = std::max(0, scanMinX - readPadding);
+    const int lumaMaxX = std::min(width - 1, scanMaxX + readPadding);
+    const int lumaMinY = std::max(0, scanMinY - readPadding);
+    const int lumaMaxY = std::min(height - 1, scanMaxY + readPadding);
+    const std::size_t rowStride = static_cast<std::size_t>(width);
+
+    workers.RunRanges(lumaMaxY - lumaMinY + 1, Fxaa::RowsPerTask, [&](std::size_t begin, std::size_t end) {
         for (int y = lumaMinY + static_cast<int>(begin); y < lumaMinY + static_cast<int>(end); ++y)
         {
-            const std::size_t rowStart = static_cast<std::size_t>(y) * rowStride;
+            const std::size_t rowStart = y * rowStride;
             for (int x = lumaMinX; x <= lumaMaxX; ++x)
             {
-                const glm::u8vec4& color = colorBuffer[rowStart + static_cast<std::size_t>(x)];
-                aaSamples[rowStart + static_cast<std::size_t>(x)] =
-                    0.299f * static_cast<float>(color.r) +
-                    0.587f * static_cast<float>(color.g) +
-                    0.114f * static_cast<float>(color.b);
+                const glm::u8vec4& color = colorBuffer[rowStart + x];
+                aaSamples[rowStart + x] = 0.299f * color.r + 0.587f * color.g + 0.114f * color.b;
             }
         }
     });
 
-    workers.RunRanges(scanMaxY - scanMinY + 1, 16, [&](std::size_t begin, std::size_t end) {
+    workers.RunRanges(scanMaxY - scanMinY + 1, Fxaa::RowsPerTask, [&](std::size_t begin, std::size_t end) {
         for (int y = scanMinY + static_cast<int>(begin); y < scanMinY + static_cast<int>(end); ++y)
         {
-            const std::size_t rowStart = static_cast<std::size_t>(y) * rowStride;
-            // 低对比度像素直接沿用原色，所有采样都读 colorBuffer。
-            std::copy_n(colorBuffer.data() + rowStart + scanMinX,
-                        scanMaxX - scanMinX + 1, aaResult.data() + rowStart + scanMinX);
+            const std::size_t row = y * rowStride;
+            const std::size_t north = std::max(y - 1, 0) * rowStride;
+            const std::size_t south = std::min(y + 1, height - 1) * rowStride;
+            std::copy_n(colorBuffer.data() + row + scanMinX,
+                        scanMaxX - scanMinX + 1, aaResult.data() + row + scanMinX);
+
             for (int x = scanMinX; x <= scanMaxX; ++x)
             {
-                const std::size_t index = static_cast<std::size_t>(y) * rowStride + static_cast<std::size_t>(x);
+                const int west = std::max(x - 1, 0);
+                const int east = std::min(x + 1, width - 1);
+                const std::size_t index = row + x;
                 const float lumaM = aaSamples[index];
-                const float lumaN = aaSamples[index - rowStride];
-                const float lumaS = aaSamples[index + rowStride];
-                const float lumaW = aaSamples[index - 1];
-                const float lumaE = aaSamples[index + 1];
-                const float lumaNW = aaSamples[index - rowStride - 1];
-                const float lumaNE = aaSamples[index - rowStride + 1];
-                const float lumaSW = aaSamples[index + rowStride - 1];
-                const float lumaSE = aaSamples[index + rowStride + 1];
+                const float lumaN = aaSamples[north + x];
+                const float lumaS = aaSamples[south + x];
+                const float lumaW = aaSamples[row + west];
+                const float lumaE = aaSamples[row + east];
 
-                const float lumaMin = std::min({lumaM, lumaNW, lumaNE, lumaSW, lumaSE});
-                const float lumaMax = std::max({lumaM, lumaNW, lumaNE, lumaSW, lumaSE});
+                const float lumaMin = std::min({lumaM, lumaN, lumaS, lumaW, lumaE});
+                const float lumaMax = std::max({lumaM, lumaN, lumaS, lumaW, lumaE});
                 const float range = lumaMax - lumaMin;
-                // 低对比区域保持原样（背景大面积纯色不会被无谓地模糊）；
-                // 阈值随局部亮度自适应，暗部稍低一点，避免漏掉暗处锯齿。
-                if (range < std::max(10.0f, lumaMax * 0.125f))
+                if (range < std::max(Fxaa::MinimumContrast, lumaMax * Fxaa::RelativeContrast))
                 {
                     continue;
                 }
 
-                // 二阶差分判断主边缘方向：edgeH 大 → 边缘更接近水平 → 沿 x 方向平滑。
-                const float edgeH = std::abs(lumaNW + lumaNE - 2.0f * lumaN) +
-                                    std::abs(lumaSW + lumaSE - 2.0f * lumaS);
-                const float edgeV = std::abs(lumaNW + lumaSW - 2.0f * lumaW) +
-                                    std::abs(lumaNE + lumaSE - 2.0f * lumaE);
-                const bool horizontalEdge = edgeH >= edgeV;
+                const float lumaNW = aaSamples[north + west];
+                const float lumaNE = aaSamples[north + east];
+                const float lumaSW = aaSamples[south + west];
+                const float lumaSE = aaSamples[south + east];
 
-                float accR = 0.0f;
-                float accG = 0.0f;
-                float accB = 0.0f;
-                float weightSum = 0.0f;
-                for (int tap = -2; tap <= 2; ++tap)
+                // 中间的二阶差分权重加倍，覆盖穿过当前像素中心的单像素线。
+                const float edgeH = 2.0f * std::abs(lumaN + lumaS - 2.0f * lumaM)
+                    + std::abs(lumaNW + lumaSW - 2.0f * lumaW)
+                    + std::abs(lumaNE + lumaSE - 2.0f * lumaE);
+                const float edgeV = 2.0f * std::abs(lumaW + lumaE - 2.0f * lumaM)
+                    + std::abs(lumaNW + lumaNE - 2.0f * lumaN)
+                    + std::abs(lumaSW + lumaSE - 2.0f * lumaS);
+
+                // 平分时选择水平。水平边缘沿 x 搜索、沿 y 取样，垂直边缘则交换两根轴。
+                const bool horizontal = edgeH >= edgeV;
+
+                // 水平边缘的法向是上、下，垂直边缘的法向是左、右。
+                // delta 是邻居亮度减中心亮度，因此保留了两侧各自的亮暗方向。
+                const float negativeDelta = (horizontal ? lumaN : lumaW) - lumaM;
+                const float positiveDelta = (horizontal ? lumaS : lumaE) - lumaM;
+                // 绝对值只用于比较梯度大小。带符号的 delta 还要用于判断细线。
+                const float negativeGradient = std::abs(negativeDelta);
+                const float positiveGradient = std::abs(positiveDelta);
+                const std::size_t negative = horizontal ? north + x : row + west;
+                const std::size_t positive = horizontal ? south + x : row + east;
+                const float gradient = std::max(negativeGradient, positiveGradient);
+                // across 选梯度更强的一侧。两侧一样强时，固定取负向邻居作为配对。
+                const std::size_t across = negativeGradient >= positiveGradient ? negative : positive;
+                float edgeOffset = 0.0f;
+                // 细线两侧都有同号强梯度，单侧偏移会把线推向其中一侧。
+                const bool thinFeature = (negativeDelta < 0.0f) == (positiveDelta < 0.0f)
+                    && std::min(negativeGradient, positiveGradient) >= gradient * Fxaa::ThinFeatureGradientRatio;
+                if (gradient > 0.0f && !thinFeature)
                 {
-                    const std::size_t sampleIndex =
-                        horizontalEdge
-                            ? static_cast<std::size_t>(y) * rowStride + static_cast<std::size_t>(std::clamp(x + tap, 0, width - 1))
-                            : static_cast<std::size_t>(std::clamp(y + tap, 0, height - 1)) * rowStride + static_cast<std::size_t>(x);
-                    const glm::u8vec4& sample = colorBuffer[sampleIndex];
-                    const float weight = RenderCommon::Fxaa::TapWeights[tap + 2];
-                    accR += static_cast<float>(sample.r) * weight;
-                    accG += static_cast<float>(sample.g) * weight;
-                    accB += static_cast<float>(sample.b) * weight;
-                    weightSum += weight;
+                    // 中心和强梯度邻居的亮度均值是基准 edgeLuma。
+                    // 搜索中相对于该基准的变化达到强梯度的四分之一时，才算端点。
+                    const float edgeLuma = 0.5f * (lumaM + aaSamples[across]);
+                    const float threshold = gradient * Fxaa::EndpointGradient;
+                    const std::ptrdiff_t step = horizontal ? 1 : width;
+                    const int position = horizontal ? x : y;
+                    const int extent = horizontal ? width : height;
+                    const auto* luma = aaSamples.data();
+                    const auto first = FindFxaaEndpoint(luma + index, luma + across, -step,
+                        std::min(Fxaa::SearchRadius, position), edgeLuma, threshold);
+                    // 缺少任一端点时无法估计边缘长度，保留亚像素混合。
+                    if (first.distance != 0)
+                    {
+                        const auto last = FindFxaaEndpoint(luma + index, luma + across, step,
+                            std::min(Fxaa::SearchRadius, extent - 1 - position), edgeLuma, threshold);
+                        if (last.distance != 0 && first.distance != last.distance)
+                        {
+                            const auto& nearest = first.distance < last.distance ? first : last;
+                            if ((nearest.lumaDelta < 0.0f) != (lumaM < edgeLuma))
+                            {
+                                edgeOffset = 0.5f - static_cast<float>(nearest.distance)
+                                    / (first.distance + last.distance);
+                            }
+                        }
+                    }
                 }
-                const float inverseWeightSum = 1.0f / weightSum;
-                accR *= inverseWeightSum;
-                accG *= inverseWeightSum;
-                accB *= inverseWeightSum;
 
-                // 对比越强越接近“完全平均”，上限 0.75：既压掉锯齿，又保留一点原细节。
-                const float strength = std::min(0.75f, 0.35f + range / 255.0f * 0.8f);
+                const float neighborhood = (2.0f * (lumaN + lumaS + lumaW + lumaE)
+                    + lumaNW + lumaNE + lumaSW + lumaSE) / 12.0f;
+                // 用邻域均值偏离中心的程度估计高频变化，再除以 range 并限制到 1。
+                const float subpixel = std::min(1.0f, std::abs(neighborhood - lumaM) / range);
+                const float smooth = subpixel * subpixel * (3.0f - 2.0f * subpixel);
+                const float subpixelBlend = Fxaa::MaxSubpixelBlend * smooth * smooth;
+                if (edgeOffset == 0.0f && subpixelBlend == 0.0f)
+                {
+                    continue;
+                }
+
+                // 仅沿边缘法向偏移，双线性采样在切向上的小数部分为零。
                 const glm::u8vec4& center = colorBuffer[index];
-                const float blendedR = static_cast<float>(center.r) + (accR - static_cast<float>(center.r)) * strength;
-                const float blendedG = static_cast<float>(center.g) + (accG - static_cast<float>(center.g)) * strength;
-                const float blendedB = static_cast<float>(center.b) + (accB - static_cast<float>(center.b)) * strength;
-                aaResult[index] = glm::u8vec4(
-                    static_cast<std::uint8_t>(std::clamp(blendedR, 0.0f, 255.0f)),
-                    static_cast<std::uint8_t>(std::clamp(blendedG, 0.0f, 255.0f)),
-                    static_cast<std::uint8_t>(std::clamp(blendedB, 0.0f, 255.0f)),
-                    center.a);
+                const glm::vec3 centerRgb(center);
+                const glm::vec3 edgeRgb = centerRgb + (glm::vec3(colorBuffer[across]) - centerRgb) * edgeOffset;
+                const glm::vec3 subpixelRgb =
+                    (glm::vec3(colorBuffer[negative]) + glm::vec3(colorBuffer[positive])) * 0.5f;
+                const glm::vec3 result = edgeRgb + (subpixelRgb - edgeRgb) * subpixelBlend;
+                aaResult[index] = glm::u8vec4(glm::u8vec3(result + 0.5f), center.a);
             }
         }
     });
 
-    // 等待所有滤波任务读完原图，再并行回写。
-    workers.RunRanges(scanMaxY - scanMinY + 1, 16, [&](std::size_t begin, std::size_t end) {
+    workers.RunRanges(scanMaxY - scanMinY + 1, Fxaa::RowsPerTask, [&](std::size_t begin, std::size_t end) {
         for (int y = scanMinY + static_cast<int>(begin); y < scanMinY + static_cast<int>(end); ++y)
         {
-            const std::size_t rowStart = static_cast<std::size_t>(y) * rowStride;
-            std::copy_n(aaResult.begin() + rowStart + static_cast<std::size_t>(scanMinX),
-                        static_cast<std::size_t>(scanMaxX - scanMinX + 1),
-                        colorBuffer.begin() + rowStart + static_cast<std::size_t>(scanMinX));
+            const std::size_t start = y * rowStride + scanMinX;
+            std::copy_n(aaResult.data() + start, scanMaxX - scanMinX + 1, colorBuffer.data() + start);
         }
     });
 }

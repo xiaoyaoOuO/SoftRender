@@ -2,7 +2,6 @@
 #include "Utility/PthreadPool.h"
 
 #include <cstdint>
-#include <glm/gtc/matrix_transform.hpp>
 #include <utility>
 
 Model::Model() = default;
@@ -43,14 +42,7 @@ void Model::GetWorldTriangles(std::vector<std::array<Vertex, 3>>& vertices, Pthr
         return;
     }
 
-    // 模型矩阵：平移 -> 旋转（X、Y、Z）-> 缩放。与 Triangle 保持一致，
-    // 意味着旋转是绕物体自身的原点（模型空间原点）进行的。
-    glm::mat4 modelMatrix = glm::mat4(1.0f);
-    modelMatrix = glm::translate(modelMatrix, glm::vec3(position));
-    modelMatrix = glm::rotate(modelMatrix, glm::radians(rotation.x), glm::vec3(1.0f, 0.0f, 0.0f));
-    modelMatrix = glm::rotate(modelMatrix, glm::radians(rotation.y), glm::vec3(0.0f, 1.0f, 0.0f));
-    modelMatrix = glm::rotate(modelMatrix, glm::radians(rotation.z), glm::vec3(0.0f, 0.0f, 1.0f));
-    modelMatrix = glm::scale(modelMatrix, scale);
+    const glm::mat4 modelMatrix = GetModelMatrix();
 
     // 法线矩阵：逆转置的 3x3 部分。整帧只需要算一次，
     // 不必让每个顶点都去求一次 mat4 的逆转置。

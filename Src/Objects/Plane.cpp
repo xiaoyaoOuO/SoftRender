@@ -1,8 +1,6 @@
 #include "Objects/Plane.h"
 #include "Utility/RenderCommon.h"
 
-#include <glm/gtc/matrix_transform.hpp>
-
 Plane::Plane() : Plane(Color(RenderCommon::World::PLANE_COLOR))
 {
 }
@@ -15,14 +13,7 @@ Plane::~Plane() = default;
 
 std::vector<std::array<Vertex, 3>> Plane::getVertices() const
 {
-    // 模型矩阵：平移 -> 旋转（X、Y、Z）-> 缩放。与 Triangle / Model 保持一致，
-    // 因此旋转是绕物体自身原点（平面中心）进行的。
-    glm::mat4 modelMatrix = glm::mat4(1.0f);
-    modelMatrix = glm::translate(modelMatrix, glm::vec3(position));
-    modelMatrix = glm::rotate(modelMatrix, glm::radians(rotation.x), glm::vec3(1.0f, 0.0f, 0.0f));
-    modelMatrix = glm::rotate(modelMatrix, glm::radians(rotation.y), glm::vec3(0.0f, 1.0f, 0.0f));
-    modelMatrix = glm::rotate(modelMatrix, glm::radians(rotation.z), glm::vec3(0.0f, 0.0f, 1.0f));
-    modelMatrix = glm::scale(modelMatrix, scale);
+    const glm::mat4 modelMatrix = GetModelMatrix();
 
     // 法线矩阵：逆转置的 3x3 部分；整帧只算一次。
     const glm::mat3 normalMatrix = glm::mat3(glm::transpose(glm::inverse(modelMatrix)));

@@ -1,6 +1,7 @@
 #pragma once
 #include<glm/glm.hpp>
 #include "Color/Color.h"
+#include <cstdint>
 #include <memory>
 
 class Vertex{
@@ -46,4 +47,5 @@ public:
     const Material* material = nullptr;
     float inv_w; //透视除法的倒数
     Color color; //颜色
+    std::uint32_t surfaceId = 0; // 同一物体的三角形共享标记，0 表示背景。
 };

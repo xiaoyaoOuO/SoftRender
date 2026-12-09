@@ -7,6 +7,7 @@
 #include "Screen/Screen.h"
 #include "Shader/ShaderPass.h"
 #include "Shader/SkyBackground.h"
+#include "Shader/TemporalAA.h"
 #include "Utility/PthreadPool.h"
 #include <filesystem>
 #include <memory>
@@ -25,6 +26,13 @@ enum class SceneKind
     IblGrid,
 };
 
+enum class AntiAliasingMode
+{
+    Taa,
+    Fxaa,
+    Off,
+};
+
 struct SceneObject
 {
     std::string name;
@@ -37,6 +45,7 @@ struct WorldSettings
     std::string environmentDirectory = "assets/cubemap/GraceCathedral";
     IblMode iblMode = IblMode::Full;
     SceneKind sceneKind = SceneKind::Character;
+    AntiAliasingMode antiAliasing = AntiAliasingMode::Taa;
 };
 
 // 负责持有场景、相机与光栅化器，并驱动帧循环。
@@ -65,6 +74,10 @@ public:
     unsigned GetActiveThreadCount() const { return activeThreadCount; }
     const std::string& GetThreadError() const { return threadError; }
     void RequestThreadCount(unsigned count) { pendingThreadCount = count; }
+    AntiAliasingMode GetAntiAliasingMode() const { return antiAliasing; }
+    void SetAntiAliasingMode(AntiAliasingMode mode);
+    // 场景结构、材质或天空盒变化后调用，让 TAA 从新的画面重新累积。
+    void InvalidateTemporalHistory();
 
     bool SwitchSkybox(const std::filesystem::path& directory, std::string& details);
     const std::filesystem::path& GetEnvironmentDirectory() const { return environmentDirectory; }
@@ -82,7 +95,10 @@ private:
     // 把当前帧率/帧时间拼进窗口标题（如 "SoftRender | FPS 59.9  16.7 ms"）。
     std::string FormatWindowTitle() const;
 
-    void PrepareTriangles();
+    // 执行几何准备、光栅化、着色和抗锯齿，返回用于呈现的颜色缓冲。
+    const std::vector<glm::u8vec4>& RenderFrame();
+    // 生成光栅化和阴影通道所需的三角形。TAA 有历史时，返回各物体的模型矩阵是否均未变化。
+    bool PrepareTriangles(const glm::mat4& viewProjection);
     void ApplyPendingThreadCount();
 
     std::vector<SceneObject> objects;
@@ -99,6 +115,12 @@ private:
     WorldLightConfig lightConfig;
 
     ShaderPass shaderPass;
+    TemporalAA temporalAA;
+    AntiAliasingMode antiAliasing = AntiAliasingMode::Taa;
+    glm::mat4 previousViewProjection{1.0f};      // 上一帧从世界空间到无抖动裁剪空间的矩阵。
+    // 以下两个数组均与 objects 同序，物体增删时会重置历史。
+    std::vector<glm::mat4> previousModelMatrices; // 上一帧各物体从模型空间到世界空间的矩阵。
+    std::vector<glm::mat4> currentToPreviousClip; // 各物体从当前抖动 NDC 到上一帧无抖动裁剪空间的矩阵。
     
     SceneKind sceneKind = SceneKind::Character; // 当前场景类型（--scene）。
     

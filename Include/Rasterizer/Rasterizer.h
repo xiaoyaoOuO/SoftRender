@@ -44,8 +44,7 @@ public:
     }
 };
 
-// CPU 光栅化器。它接收已经处于归一化设备坐标（NDC）中的三角形
-// （已完成透视除法），把着色后的像素写入颜色缓冲和深度缓冲。
+// CPU 光栅化器。它接收已经处于归一化设备坐标（NDC）中的三角形，为通过深度测试的像素生成待着色片元。
 class Rasterizer
 {
 public:
@@ -53,12 +52,14 @@ public:
     Rasterizer(int width, int height);
     ~Rasterizer();
 
-    // 为新的帧缓冲尺寸分配颜色/深度缓冲（尺寸至少为 1x1）。
+    // 为新的帧缓冲尺寸分配深度和片元相关缓冲（尺寸至少为 1x1）。
     void Resize(int width, int height);
 
     // 光栅化 NDC 空间中的三角形：position.xyz 应位于 [-1, 1]^3 内，
     // color 为需要插值的逐顶点颜色。各行带独立重置并写入深度与片元。
-    void Rasterize(const std::vector<std::array<VertexOut, 3>>& triangles, PthreadPool& workers);
+    // trackSurfaces 开启后保留每个像素胜出的三角形的物体标记。
+    void Rasterize(const std::vector<std::array<VertexOut, 3>>& triangles, PthreadPool& workers,
+                   bool trackSurfaces = false);
 
     int GetWidth() const;
     int GetHeight() const;
@@ -68,6 +69,10 @@ public:
     using FragmentList = std::vector<std::pair<std::size_t, Fragment>>;
     std::size_t GetFragmentBandCount() const { return bands.size(); }
     const FragmentList& GetFragments(std::size_t band) const { return bands[band].fragments; }
+    // 光栅化完成后供 TAA 读出可见表面。两个缓冲使用与颜色缓冲相同的像素下标。
+    const std::vector<float>& GetDepthBuffer() const { return depthBuffer; }
+    // 背景像素为 0。关闭 trackSurfaces 时返回空缓冲。
+    const std::vector<std::uint32_t>& GetSurfaceBuffer() const { return surfaceBuffer; }
 
 private:
     struct PreparedTriangle;
@@ -88,6 +93,7 @@ private:
     std::vector<PreparedTriangle> preparedTriangles;
     std::vector<Band> bands;
     std::vector<float> depthBuffer; // 存储 NDC 深度值的深度缓冲
+    std::vector<std::uint32_t> surfaceBuffer; // 可选，记录每个获胜片元的物体标记。
     // 每个像素记录本帧通过深度测试的 preparedTriangles 索引。
     std::vector<std::size_t> winningTriangle;
 

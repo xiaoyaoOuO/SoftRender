@@ -22,6 +22,9 @@ public:
     // 把世界空间三角形写入可复用缓冲，输出顺序与 getVertices() 一致。
     virtual void GetWorldTriangles(std::vector<std::array<Vertex, 3>>& triangles, PthreadPool* workers) const;
 
+    // 返回从模型空间到世界空间的变换，顶点变换和 TAA 重投影共用这套定义。
+    glm::mat4 GetModelMatrix() const;
+
     // 第 triangleIndex 个三角形（与 getVertices() 返回顺序一致）使用的材质；
     virtual const Material* GetTriangleMaterial(std::size_t /*triangleIndex*/) const
     {

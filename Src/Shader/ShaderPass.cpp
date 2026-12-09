@@ -583,18 +583,20 @@ FxaaEndpoint FindFxaaEndpoint(const float* center, const float* across,
 }
 } // namespace
 
-void ShaderPass::ApplyAntiAliasing(PthreadPool& workers)
+void ShaderPass::ApplyFxaa(const Rasterizer& rasterizer, PthreadPool& workers)
 {
     namespace Fxaa = RenderCommon::Fxaa;
-    if (width <= 0 || height <= 0 || dirtyMaxX < dirtyMinX || dirtyMaxY < dirtyMinY)
+    const int width = rasterizer.GetWidth();
+    const int height = rasterizer.GetHeight();
+    if (rasterizer.dirtyMaxX < rasterizer.dirtyMinX || rasterizer.dirtyMaxY < rasterizer.dirtyMinY)
     {
         return;
     }
 
-    const int scanMinX = std::max(0, dirtyMinX - 1);
-    const int scanMaxX = std::min(width - 1, dirtyMaxX + 1);
-    const int scanMinY = std::max(0, dirtyMinY - 1);
-    const int scanMaxY = std::min(height - 1, dirtyMaxY + 1);
+    const int scanMinX = std::max(0, rasterizer.dirtyMinX - 1);
+    const int scanMaxX = std::min(width - 1, rasterizer.dirtyMaxX + 1);
+    const int scanMinY = std::max(0, rasterizer.dirtyMinY - 1);
+    const int scanMaxY = std::min(height - 1, rasterizer.dirtyMaxY + 1);
     if (scanMinX > scanMaxX || scanMinY > scanMaxY)
     {
         return;
@@ -607,6 +609,8 @@ void ShaderPass::ApplyAntiAliasing(PthreadPool& workers)
     const int lumaMinY = std::max(0, scanMinY - readPadding);
     const int lumaMaxY = std::min(height - 1, scanMaxY + readPadding);
     const std::size_t rowStride = static_cast<std::size_t>(width);
+    aaSamples.resize(colorBuffer.size());
+    aaResult.resize(colorBuffer.size());
 
     workers.RunRanges(lumaMaxY - lumaMinY + 1, Fxaa::RowsPerTask, [&](std::size_t begin, std::size_t end) {
         for (int y = lumaMinY + static_cast<int>(begin); y < lumaMinY + static_cast<int>(end); ++y)
@@ -741,21 +745,9 @@ void ShaderPass::ApplyAntiAliasing(PthreadPool& workers)
     });
 }
 
-void ShaderPass::SetFXAAParameters(int width, int height, int dirtyMinX, int dirtyMaxX, int dirtyMinY, int dirtyMaxY,
-                                   std::span<const glm::u8vec4> background)
+void ShaderPass::BeginFrame(int width, int height, std::span<const glm::u8vec4> background)
 {
     const std::size_t pixelCount = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
-    if(this->width != width || this->height != height)
-    {
-        this->width = width;
-        this->height = height;
-        aaSamples.assign(pixelCount, 0.0f);
-        aaResult.assign(pixelCount, glm::u8vec4(0, 0, 0, 255));
-    }
-    this->dirtyMinX = dirtyMinX;
-    this->dirtyMaxX = dirtyMaxX;
-    this->dirtyMinY = dirtyMinY;
-    this->dirtyMaxY = dirtyMaxY;
     if (background.size() == pixelCount)
     {
         colorBuffer.assign(background.begin(), background.end());

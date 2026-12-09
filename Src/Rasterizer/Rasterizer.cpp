@@ -56,6 +56,7 @@ void Rasterizer::Resize(int newWidth, int newHeight)
 
     const std::size_t pixelCount = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
     depthBuffer.assign(pixelCount, RasterizerUtils::MAX_DEPTH);
+    surfaceBuffer.clear();
     bands.clear();
     bands.resize(1 + (height - 1) / RowsPerBand);
     winningTriangle.assign(pixelCount, RasterizerUtils::NO_TRIANGLE);
@@ -71,8 +72,10 @@ void Rasterizer::ResetDirtyBounds()
     dirtyMaxY = -1;
 }
 
-void Rasterizer::Rasterize(const std::vector<std::array<VertexOut, 3>>& triangles, PthreadPool& workers)
+void Rasterizer::Rasterize(const std::vector<std::array<VertexOut, 3>>& triangles, PthreadPool& workers,
+                           bool trackSurfaces)
 {
+    surfaceBuffer.resize(trackSurfaces ? depthBuffer.size() : 0);
     preparedTriangles.resize(triangles.size());
     workers.RunRanges(triangles.size(), 4096, [&](std::size_t begin, std::size_t end) {
         for (std::size_t i = begin; i < end; ++i)
@@ -196,6 +199,10 @@ void Rasterizer::RasterizeBand(std::size_t bandIndex)
     const std::size_t pixelCount = static_cast<std::size_t>(rowCount) * width;
     std::fill_n(depthBuffer.data() + firstPixel, pixelCount, RasterizerUtils::MAX_DEPTH);
     std::fill_n(winningTriangle.data() + firstPixel, pixelCount, RasterizerUtils::NO_TRIANGLE);
+    if (!surfaceBuffer.empty())
+    {
+        std::fill_n(surfaceBuffer.data() + firstPixel, pixelCount, 0u);
+    }
     band.fragments.clear();
     band.minX = width;
     band.maxX = -1;
@@ -256,6 +263,11 @@ void Rasterizer::GenerateFragments(Band& band)
             }
             const PreparedTriangle& prepared = preparedTriangles[winner];
             const auto& triangle = *prepared.triangle;
+            if (!surfaceBuffer.empty())
+            {
+                // 三个顶点共享同一个物体标记，取其中一个即可。
+                surfaceBuffer[index] = triangle[0].surfaceId;
+            }
             const auto [w0, w1, w2] = BarycentricAt(prepared.screenPositions, prepared.invArea, x, y);
             const Color pixel = triangle[0].color * w0 + triangle[1].color * w1 + triangle[2].color * w2;
             const float p0 = w0 * triangle[0].inv_w;

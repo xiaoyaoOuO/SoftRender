@@ -41,6 +41,7 @@ add_executable(SoftRender
     Src/Vertex/Vertex.cpp
     Src/Shader/ShaderPass.cpp
     Src/Shader/SkyBackground.cpp
+    Src/Shader/TemporalAA.cpp
 )
 
 target_include_directories(SoftRender PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Include")

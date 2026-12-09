@@ -32,10 +32,8 @@ public:
     void Shade(const Rasterizer& rasterizer, const std::vector<Light>& lights,
         const glm::vec3& cameraPosition, const WorldLightConfig& lightConfig, PthreadPool& workers,
         const Environment* environment = nullptr);
-    void SetFXAAParameters(int width, int height,
-        int dirtyMinX, int dirtyMaxX, int dirtyMinY, int dirtyMaxY,
-        std::span<const glm::u8vec4> background = {});
-    void ApplyAntiAliasing(PthreadPool& workers);
+    void BeginFrame(int width, int height, std::span<const glm::u8vec4> background = {});
+    void ApplyFxaa(const Rasterizer& rasterizer, PthreadPool& workers);
 
     const std::vector<glm::u8vec4>& GetColorBuffer() const { return colorBuffer; }
 
@@ -86,14 +84,6 @@ private:
         const glm::vec3& worldNormal, float nDotL) const;
 
     std::vector<glm::u8vec4> colorBuffer; ///< 存储颜色缓冲区的向量，用于保存渲染结果。
-    int width = 0;
-    int height = 0;
-
-    // 本帧已写片元的像素包围盒，用于限制 FXAA 的写入区域。空包围盒时 max < min。
-    int dirtyMinX = 0;
-    int dirtyMaxX = -1;
-    int dirtyMinY = 0;
-    int dirtyMaxY = -1;
     // 后处理缓冲随帧缓冲尺寸分配，供各帧复用。
     std::vector<float> aaSamples;          // 亮度
     std::vector<glm::u8vec4> aaResult;     // 抗锯齿输出副本

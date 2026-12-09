@@ -34,7 +34,7 @@ private:
     void DrawSkyboxes(World& world);
     void DrawInspector(World& world);
     void DrawRenderThreads(World& world);
-    void DrawTexture(Material& material);
+    bool DrawTexture(Material& material);
     void StartModelLoad(const EditorAsset& asset);
     void FinishModelLoad(World& world);
     void ApplySkybox(World& world, const std::filesystem::path& directory, const std::string& label);

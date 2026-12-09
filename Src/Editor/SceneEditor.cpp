@@ -117,9 +117,10 @@ void DrawTransform(World& world, Object& object)
     }
 }
 
-void DrawMaterialParameters(Material& material)
+bool DrawMaterialParameters(Material& material)
 {
-    const auto editColor = [&material](const char* label, glm::vec3 value, auto setter)
+    bool changed = false;
+    const auto editColor = [&material, &changed](const char* label, glm::vec3 value, auto setter)
     {
         ImGui::PushID(label);
         Label(label);
@@ -127,6 +128,7 @@ void DrawMaterialParameters(Material& material)
             std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z))
         {
             (material.*setter)(value);
+            changed = true;
         }
         ImGui::PopID();
     };
@@ -142,19 +144,23 @@ void DrawMaterialParameters(Material& material)
         std::isfinite(shininess))
     {
         material.SetShininess(shininess);
+        changed = true;
     }
     float roughness = material.GetRoughness();
     Label("Roughness");
     if (ImGui::SliderFloat("##roughness", &roughness, 0.0f, 1.0f, "%.3f", clamp))
     {
         material.SetRoughness(roughness);
+        changed = true;
     }
     float metallic = material.GetMetallic();
     Label("Metallic");
     if (ImGui::SliderFloat("##metallic", &metallic, 0.0f, 1.0f, "%.3f", clamp))
     {
         material.SetMetallic(metallic);
+        changed = true;
     }
+    return changed;
 }
 
 void DrawViewport(SDL_Texture* frameTexture, int width, int height, const ImVec2& panelSize)
@@ -224,6 +230,11 @@ void SceneEditor::Draw(World& world, SDL_Texture* frameTexture, int renderWidth,
     DrawViewport(frameTexture, renderWidth, renderHeight, {available.x - leftWidth - rightWidth - 2 * gap, height});
     ImGui::SameLine();
     ImGui::BeginChild("Inspector", {rightWidth, height}, PanelFlags);
+    int aaMode = static_cast<int>(world.GetAntiAliasingMode());
+    if (ImGui::Combo("Anti-aliasing", &aaMode, "TAA\0FXAA\0Off\0"))
+    {
+        world.SetAntiAliasingMode(static_cast<AntiAliasingMode>(aaMode));
+    }
     DrawRenderThreads(world);
     DrawInspector(world);
     ImGui::EndChild();
@@ -458,15 +469,20 @@ void SceneEditor::DrawInspector(World& world)
         }
         Material& material = *selectedMaterials[materialIndex];
         ImGui::PushID(&material);
-        DrawMaterialParameters(material);
-        DrawTexture(material);
+        const bool parametersChanged = DrawMaterialParameters(material);
+        const bool textureChanged = DrawTexture(material);
+        if (parametersChanged || textureChanged)
+        {
+            world.InvalidateTemporalHistory();
+        }
         ImGui::PopID();
     }
     ImGui::PopID();
 }
 
-void SceneEditor::DrawTexture(Material& material)
+bool SceneEditor::DrawTexture(Material& material)
 {
+    bool changed = false;
     ImGui::SeparatorText("Diffuse Texture");
     if (material.HasDiffuseTexture())
     {
@@ -492,6 +508,7 @@ void SceneEditor::DrawTexture(Material& material)
         material.SetDiffuseTexture(nullptr);
         material.SetDiffuseTexturePath("");
         SetStatus("Diffuse texture cleared.");
+        changed = true;
     }
     ImGui::EndDisabled();
 
@@ -507,12 +524,14 @@ void SceneEditor::DrawTexture(Material& material)
             material.SetDiffuseTexture(std::move(texture));
             material.SetDiffuseTexturePath(texturePath.data());
             SetStatus("Diffuse texture loaded.");
+            changed = true;
         }
         else
         {
             SetStatus("Could not load diffuse texture.", error.empty() ? texturePath.data() : error);
         }
     }
+    return changed;
 }
 
 void SceneEditor::StartModelLoad(const EditorAsset& asset)

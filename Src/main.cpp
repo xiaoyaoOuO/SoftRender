@@ -26,8 +26,9 @@ void PrintUsage(const char* executable)
         << "  --scene <name>       character (default) or iblgrid\n"
         << "  --environment <dir>  Environment directory (default: assets/cubemap/GraceCathedral) or off\n"
         << "  --ibl <mode>         full (default), diffuse, specular, or off (sky only)\n"
+        << "  --aa <mode>          taa (default), fxaa, or off\n"
         << "  --headless           Use SDL's dummy video driver (no window)\n"
-        << "  --snapshot <file>    Render the first frame to a binary PPM file, then exit\n"
+        << "  --snapshot <file>    Save a binary PPM and exit (TAA accumulates 8 samples)\n"
         << "  --diagnostics        Report per-frame rasterization and texture sampling counts\n"
         << "  --time <seconds>     Start the animation at the given time (>= 0, seconds);\n"
         << "                       makes --snapshot deterministic: same --time, same frame\n"
@@ -88,7 +89,7 @@ int main(int argc, char** argv)
                 return 1;
             }
         }
-        else if (argument == "--scene" || argument == "--environment" || argument == "--ibl")
+        else if (argument == "--scene" || argument == "--environment" || argument == "--ibl" || argument == "--aa")
         {
             if (i + 1 >= argc || std::string_view(argv[i + 1]).starts_with('-'))
             {
@@ -123,6 +124,18 @@ int main(int argc, char** argv)
             else if (argument == "--ibl" && value == "off")
             {
                 settings.iblMode = IblMode::Off;
+            }
+            else if (argument == "--aa" && value == "taa")
+            {
+                settings.antiAliasing = AntiAliasingMode::Taa;
+            }
+            else if (argument == "--aa" && value == "fxaa")
+            {
+                settings.antiAliasing = AntiAliasingMode::Fxaa;
+            }
+            else if (argument == "--aa" && value == "off")
+            {
+                settings.antiAliasing = AntiAliasingMode::Off;
             }
             else
             {

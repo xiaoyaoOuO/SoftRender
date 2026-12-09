@@ -105,6 +105,8 @@ bool World::Initialize(const ScreenConfig& config, const WorldSettings& settings
     sceneKind = settings.sceneKind;
     this->iblMode = settings.iblMode;
     environmentDirectory = settings.environmentDirectory;
+    antiAliasing = settings.antiAliasing;
+    InvalidateTemporalHistory();
 
     if (!screen.Initialize(config))
     {
@@ -231,7 +233,26 @@ bool World::LoadEnvironment(const std::filesystem::path& directory, bool require
 
 bool World::SwitchSkybox(const std::filesystem::path& directory, std::string& details)
 {
-    return LoadEnvironment(directory, true, details);
+    if (!LoadEnvironment(directory, true, details))
+    {
+        return false;
+    }
+    InvalidateTemporalHistory();
+    return true;
+}
+
+void World::SetAntiAliasingMode(AntiAliasingMode mode)
+{
+    if (antiAliasing != mode)
+    {
+        antiAliasing = mode;
+        InvalidateTemporalHistory();
+    }
+}
+
+void World::InvalidateTemporalHistory()
+{
+    temporalAA.Reset();
 }
 
 void World::AddModel(std::string name, std::shared_ptr<Model> model)
@@ -245,11 +266,15 @@ void World::AddModel(std::string name, std::shared_ptr<Model> model)
     model->SetScale(glm::vec3(uniformScale));
     model->SetPosition(glm::vec4(target - model->GetLocalBoundsCenter() * uniformScale, 1.0f));
     objects.push_back({std::move(name), std::move(model)});
+    InvalidateTemporalHistory();
 }
 
 void World::RemoveObject(const Object& object)
 {
-    std::erase_if(objects, [&object](const SceneObject& entry) { return entry.object.get() == &object; });
+    if (std::erase_if(objects, [&object](const SceneObject& entry) { return entry.object.get() == &object; }) > 0)
+    {
+        InvalidateTemporalHistory();
+    }
 }
 
 
@@ -345,41 +370,89 @@ void World::Tick(float deltaTime)
     }
     ApplyPendingThreadCount();
 
-    PrepareTriangles();
+    screen.Present(RenderFrame());
+}
+
+const std::vector<glm::u8vec4>& World::RenderFrame()
+{
+    const int width = rasterizer.GetWidth();
+    const int height = rasterizer.GetHeight();
+    const glm::mat4 view = camera.getViewMatrix();
+    const glm::mat4 projection = camera.getProjectionMatrix();
+    const bool useTaa = antiAliasing == AntiAliasingMode::Taa;
+    // 几何光栅化使用抖动投影。原始投影供天空盒、静止判断和下一帧的重投影使用。
+    const glm::mat4 rasterProjection = useTaa ? temporalAA.BeginFrame(projection, width, height) : projection;
+    const bool objectsStationary = PrepareTriangles(rasterProjection * view);
 
     // 阴影贴图必须在光照之前生成：光照阶段用它在光源空间做深度比较。
     shaderPass.GenerateShadowMaps(lights, shadowCasterTriangles);
 
-    rasterizer.Rasterize(ndcTriangles, workers);
-    const int width = rasterizer.GetWidth();
-    const int height = rasterizer.GetHeight();
+    rasterizer.Rasterize(ndcTriangles, workers, useTaa);
     std::span<const glm::u8vec4> background;
     if (environment && environment->HasSky())
     {
         background = skyBackground.Update(*environment, camera.GetViewToWorldRotation(),
-                                          camera.getProjectionMatrix(), width, height, workers);
+                                          projection, width, height, workers);
     }
-    shaderPass.SetFXAAParameters(width, height,
-        rasterizer.dirtyMinX, rasterizer.dirtyMaxX, rasterizer.dirtyMinY, rasterizer.dirtyMaxY, background);
+    shaderPass.BeginFrame(width, height, background);
     const Environment* ibl = environment && environment->HasIbl() ? environment.get() : nullptr;
     shaderPass.Shade(rasterizer, lights, camera.GetPosition(), lightConfig, workers, ibl);
 
-    shaderPass.ApplyAntiAliasing(workers);
-
-    screen.Present(shaderPass.GetColorBuffer());
+    if (useTaa)
+    {
+        const glm::mat4 viewProjection = projection * view;
+        // 用无抖动的矩阵比较相机姿态，避免把 TAA 自己引入的位移算成相机运动。
+        const bool stationary = !temporalAA.HasHistory() ||
+            (objectsStationary && viewProjection == previousViewProjection);
+        previousViewProjection = viewProjection;
+        return temporalAA.Resolve({shaderPass.GetColorBuffer(), rasterizer.GetDepthBuffer(),
+                                   rasterizer.GetSurfaceBuffer(), currentToPreviousClip, stationary}, workers);
+    }
+    if (antiAliasing == AntiAliasingMode::Fxaa)
+    {
+        shaderPass.ApplyFxaa(rasterizer, workers);
+    }
+    return shaderPass.GetColorBuffer();
 }
 
-void World::PrepareTriangles()
+bool World::PrepareTriangles(const glm::mat4& viewProjection)
 {
     using RenderCommon::Rasterizer::TrianglesPerBatch;
 
     shadowCasterTriangles.clear();
     ndcTriangles.clear();
 
-    const glm::mat4 viewProjectionMatrix = camera.getProjectionMatrix() * camera.getViewMatrix();
-    for (const auto& entry : objects)
+    const bool useTaa = antiAliasing == AntiAliasingMode::Taa;
+    const bool reproject = useTaa && temporalAA.HasHistory();
+    // 将 (ndc.x, ndc.y, ndc.z, 1) 逆变换为齐次世界坐标，交给重投影矩阵继续变换。
+    const glm::mat4 ndcToWorld = reproject ? glm::inverse(viewProjection) : glm::mat4(1.0f);
+    bool objectsStationary = true;
+    if (useTaa)
     {
-        const auto& object = entry.object;
+        previousModelMatrices.resize(objects.size(), glm::mat4(1.0f));
+        currentToPreviousClip.resize(objects.size(), glm::mat4(1.0f));
+    }
+    for (std::size_t objectIndex = 0; objectIndex < objects.size(); ++objectIndex)
+    {
+        const auto& object = objects[objectIndex].object;
+        // TAA 用物体下标加一作为像素标记，0 留给背景。
+        const std::uint32_t surfaceId = useTaa ? static_cast<std::uint32_t>(objectIndex + 1) : 0;
+        if (useTaa)
+        {
+            const glm::mat4 model = object->GetModelMatrix();
+            if (reproject)
+            {
+                const glm::mat4& previousModel = previousModelMatrices[objectIndex];
+                const bool modelStationary = previousModel == model;
+                objectsStationary = objectsStationary && modelStationary;
+                // 运动物体先撤销当前模型变换，再用上一帧模型矩阵还原同一个点的位置。
+                // 静止物体的这两步相消，可以直接投影到上一帧裁剪空间。
+                const glm::mat4 previousFromWorld = modelStationary ? previousViewProjection
+                    : previousViewProjection * previousModel * glm::inverse(model);
+                currentToPreviousClip[objectIndex] = previousFromWorld * ndcToWorld;
+            }
+            previousModelMatrices[objectIndex] = model;
+        }
         object->GetWorldTriangles(objectTriangles, &workers);
         if (object->CastsShadow())
         {
@@ -408,7 +481,7 @@ void World::PrepareTriangles()
                 for (int i = 0; i < 3; ++i)
                 {
                     // 只变换位置（法线已经变到世界空间）。
-                    inputTriangle[i].clipPosition = viewProjectionMatrix * triangle[i].getPosition();
+                    inputTriangle[i].clipPosition = viewProjection * triangle[i].getPosition();
                     inputTriangle[i].worldPosition = triangle[i].getPosition();
                     inputTriangle[i].worldNormal = triangle[i].getNormal();
                     inputTriangle[i].uv = triangle[i].getUv();
@@ -440,6 +513,7 @@ void World::PrepareTriangles()
                         ndcTriangle[i].uv = vertex.uv;
                         ndcTriangle[i].material = vertex.material;
                         ndcTriangle[i].color = vertex.color;
+                        ndcTriangle[i].surfaceId = surfaceId;
                     }
                     output.push_back(ndcTriangle);
                 }
@@ -453,6 +527,7 @@ void World::PrepareTriangles()
             ndcTriangles.insert(ndcTriangles.end(), batch.begin(), batch.end());
         }
     }
+    return objectsStationary;
 }
 
 void World::BuildScene()

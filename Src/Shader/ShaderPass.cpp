@@ -19,8 +19,16 @@
 namespace Shadow = RenderCommon::Shadow;
 
 void ShaderPass::GenerateShadowMaps(const std::vector<Light> &lights,
-                                    const std::vector<std::array<Vertex, 3>> &casterTriangles)
+                                    const std::vector<std::array<Vertex, 3>> &casterTriangles,
+                                    bool comparePrevious)
 {
+    // 两组贴图交替写入，上一帧的深度和光源坐标仍可用于查询。
+    shadowMapChanged.clear();
+    if (comparePrevious)
+    {
+        previousShadowMaps.swap(shadowMaps);
+        shadowMapChanged.resize(lights.size(), 0);
+    }
     // 阴影贴图每帧重建
     if (shadowMaps.size() != lights.size())
     {
@@ -214,6 +222,13 @@ void ShaderPass::GenerateShadowMaps(const std::vector<Light> &lights,
         }
 
         RasterizeShadowMap(casterTriangles, shadowMap);
+    }
+
+    for (std::size_t index = 0; index < std::min(shadowMapChanged.size(), previousShadowMaps.size()); ++index)
+    {
+        const ShadowMap& current = shadowMaps[index];
+        const ShadowMap& previous = previousShadowMaps[index];
+        shadowMapChanged[index] = (current.valid || previous.valid) && current != previous;
     }
 }
 
@@ -477,6 +492,7 @@ void ShaderPass::ShadeFragments(const std::vector<std::pair<std::size_t, Fragmen
     const WorldLightConfig& lightConfig, const Environment* environment)
 {
     const glm::vec3 environmentTerm = environment ?  environment->EnvironmentColor.getLinearColor() * environment->EnvironmentIntensity : glm::vec3(0.0f);
+    const bool trackShadowChanges = !shadowChanges.empty();
     for (const std::pair<std::size_t, Fragment>& fragmentPair : fragments)
     {
         const std::size_t index = fragmentPair.first;
@@ -496,6 +512,8 @@ void ShaderPass::ShadeFragments(const std::vector<std::pair<std::size_t, Fragmen
         // 环境光只加一次（不放在光源循环里）。
         glm::vec3 diffuseTerm(0.0f);
         glm::vec3 specularTerm(0.0f);
+        float directLightWeight = 0.0f;
+        float changedLightWeight = 0.0f;
         for (std::size_t lightIndex = 0; lightIndex < lights.size(); ++lightIndex)
         {
             const Light& light = lights[lightIndex];
@@ -532,6 +550,21 @@ void ShaderPass::ShadeFragments(const std::vector<std::pair<std::size_t, Fragmen
                 // nDotL 已经算过，直接传进去省一次 dot。
                 visibility = ComputeShadowFactor(shadowMaps[lightIndex], position, normal, nDotL);
             }
+            if (trackShadowChanges)
+            {
+                // 多盏灯按其未遮挡的入射光加权，避免一盏弱光的阴影主导历史判断。
+                const float lightWeight = nDotL * attenuation * RenderCommon::Luminance(lightColor);
+                directLightWeight += lightWeight;
+                if (shadowMapChanged[lightIndex])
+                {
+                    const ShadowMap& previous = previousShadowMaps[lightIndex];
+                    const float previousNDotL = glm::dot(normal, -previous.lightDirection);
+                    // 在同一接收点比较两张贴图，投影抖动不会改变两次查询的位置。
+                    const float previousVisibility = previousNDotL > 0.0f
+                        ? ComputeShadowFactor(previous, position, normal, previousNDotL) : 1.0f;
+                    changedLightWeight += lightWeight * std::abs(visibility - previousVisibility);
+                }
+            }
 
             // 漫反射（乘性叠加到基色上，避免加法饱和成纯白）。
             diffuseTerm += albedo * lightColor * (nDotL * attenuation * lightConfig.K_Diffuse * visibility);
@@ -543,6 +576,11 @@ void ShaderPass::ShadeFragments(const std::vector<std::pair<std::size_t, Fragmen
             const float shininess = material ? material->GetShininess() : 64.0f;
             const float specularFactor = std::pow(std::max(glm::dot(normal, halfVector), 0.0f), shininess);
             specularTerm += specularColor * lightColor * (specularFactor * attenuation * lightConfig.K_Specular * visibility);
+        }
+        if (trackShadowChanges && directLightWeight > 0.0f)
+        {
+            const float change = std::clamp(changedLightWeight / directLightWeight, 0.0f, 1.0f);
+            shadowChanges[index] = static_cast<std::uint8_t>(change * 255.0f + 0.5f);
         }
 
         glm::vec3 ambientTerm(0.0f);
@@ -748,6 +786,9 @@ void ShaderPass::ApplyFxaa(const Rasterizer& rasterizer, PthreadPool& workers)
 void ShaderPass::BeginFrame(int width, int height, std::span<const glm::u8vec4> background)
 {
     const std::size_t pixelCount = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+    const bool hasShadowChanges = std::ranges::any_of(shadowMapChanged,
+        [](std::uint8_t changed) { return changed != 0; });
+    shadowChanges.assign(hasShadowChanges ? pixelCount : 0, 0);
     if (background.size() == pixelCount)
     {
         colorBuffer.assign(background.begin(), background.end());

@@ -2,6 +2,7 @@
 
 #include "Color/Srgb.h"
 #include "Utility/PthreadPool.h"
+#include "Utility/RenderCommon.h"
 
 #include <algorithm>
 #include <cmath>
@@ -34,7 +35,6 @@ glm::mat4 TemporalAA::BeginFrame(const glm::mat4& projection, int newWidth, int 
         const std::size_t pixelCount = static_cast<std::size_t>(width) * height;
         history.resize(pixelCount);
         nextHistory.resize(pixelCount);
-        stationarySum.resize(pixelCount);
         output.resize(pixelCount);
         Reset();
     }
@@ -56,18 +56,15 @@ glm::mat4 TemporalAA::BeginFrame(const glm::mat4& projection, int newWidth, int 
 void TemporalAA::Reset()
 {
     sampleIndex = 0;
-    accumulatedFrames = 0;
-    stationarySamples = 0;
-    hasStableOutput = false;
+    hasHistory = false;
 }
 
-glm::vec4 TemporalAA::SampleHistory(glm::vec2 position, float depth, std::uint32_t surface) const
+glm::vec4 TemporalAA::SampleHistory(glm::vec2 position, std::uint32_t surface) const
 {
     // 整数坐标对应像素中心，画面边界在最外侧像素中心之外半个像素。
     const glm::vec2 lastPixel(width - 1, height - 1);
     if (!(position.x >= -0.5f && position.y >= -0.5f &&
-          position.x <= lastPixel.x + 0.5f && position.y <= lastPixel.y + 0.5f &&
-          depth >= -1.0f && depth <= 1.0f))
+          position.x <= lastPixel.x + 0.5f && position.y <= lastPixel.y + 0.5f))
     {
         return glm::vec4(0.0f);
     }
@@ -80,9 +77,7 @@ glm::vec4 TemporalAA::SampleHistory(glm::vec2 position, float depth, std::uint32
     const int rows[] = {first.y, last.y};
     const float weightsX[] = {1.0f - fraction.x, fraction.x};
     const float weightsY[] = {1.0f - fraction.y, fraction.y};
-    // 透视投影中 depth + projection[2][2] 与视空间距离的倒数成正比。
-    // 允许约 3% 的相对深度误差，另留少量余量给投影和插值的浮点误差。
-    const float depthTolerance = 0.03f * std::abs(depth + previousProjectionDepth) + 2e-6f;
+
     glm::vec4 result(0.0f);
     for (int y = 0; y < 2; ++y)
     {
@@ -90,7 +85,7 @@ glm::vec4 TemporalAA::SampleHistory(glm::vec2 position, float depth, std::uint32
         for (int x = 0; x < 2; ++x)
         {
             const HistoryPixel& tap = history[row + columns[x]];
-            if (tap.surface == surface && std::abs(tap.depth - depth) <= depthTolerance)
+            if (tap.surface == surface)
             {
                 result += glm::vec4(tap.color, 1.0f) * (weightsX[x] * weightsY[y]);
             }
@@ -103,13 +98,11 @@ const std::vector<glm::u8vec4>& TemporalAA::Resolve(const TemporalFrame& frame, 
 {
     const glm::vec2 halfSize = glm::vec2(width, height) * 0.5f;
     const glm::vec2 pixelToNdc(1.0f / halfSize.x, -1.0f / halfSize.y);
-    // 运动路径的基础历史权重随历史帧数增长，后续还会按运动和遮挡情况衰减。
-    const float historyWeight = static_cast<float>(accumulatedFrames) / (accumulatedFrames + 1);
-    // 首个静止周期逐帧显示平均值，之后每收满一轮才发布一次，避免轮廓亮度随相位波动。
-    const int sampleCount = stationarySamples + 1;
-    const bool completesCycle = sampleCount == SampleCount;
-    const bool publishStationary = !hasStableOutput || completesCycle;
-    const float sampleWeight = 1.0f / sampleCount;
+    constexpr float baseHistoryWeight = 0.9f;
+    // 光栅投影把图像移了 jitter 像素，重建时在输出网格的 x + jitter 处取样。
+    const glm::vec3 offsets(-1.0f, 0.0f, 1.0f);
+    const glm::vec3 weightsX = glm::max(1.0f - glm::abs(offsets - jitter.x), glm::vec3(0.0f));
+    const glm::vec3 weightsY = glm::max(1.0f - glm::abs(offsets - jitter.y), glm::vec3(0.0f));
 
     std::function<void(std::size_t, std::size_t)> process = [&](std::size_t begin, std::size_t end)
     {
@@ -125,94 +118,137 @@ const std::vector<glm::u8vec4>& TemporalAA::Resolve(const TemporalFrame& frame, 
                 const glm::u8vec4 current = frame.color[index];
                 glm::ivec2 guide(x, y);
                 float depth = frame.depth[index];
-                std::uint32_t surface = frame.surface[index];
+                const std::uint32_t receiver = frame.surface[index];
+                std::uint32_t surface = receiver;
 
-                // guide 是 3×3 邻域里最近的表面所在的像素。轮廓像素借它估算前景运动，
-                // 颜色仍取当前像素。静止时也保存这份深度和物体标记，供下一帧开始运动时使用。
+                // 轮廓像素借 3×3 邻域中最近的表面估算前景运动。
                 for (int scanY = top; scanY <= bottom; ++scanY)
                 {
                     const std::size_t row = static_cast<std::size_t>(scanY) * width;
                     for (int scanX = left; scanX <= right; ++scanX)
                     {
                         const std::size_t neighbor = row + scanX;
+                        const std::uint32_t neighborSurface = frame.surface[neighbor];
                         if (frame.depth[neighbor] < depth)
                         {
                             depth = frame.depth[neighbor];
-                            surface = frame.surface[neighbor];
+                            surface = neighborSurface;
                             guide = {scanX, scanY};
                         }
                     }
                 }
 
-                //TODO 当前稳定之后只是简单的取平均，这种方式不对，历史帧的权重应该按时间衰减，越近的帧权重越大。
+
                 HistoryPixel& next = nextHistory[index];
                 next.surface = surface;
                 next.depth = depth;
-                if (frame.stationary)
-                {
-                    // 固定像素网格上的抖动样本等权累积。覆盖变化本身就是轮廓需要的样本。
-                    glm::vec3& sum = stationarySum[index];
-                    sum = DecodePixel(current) + (stationarySamples == 0 ? glm::vec3(0.0f) : sum);
-                    if (publishStationary)
-                    {
-                        next.color = sum * sampleWeight;
-                        output[index] = Srgb::EncodePixel(next.color);
-                    }
-                    else
-                    {
-                        // 下一轮采样期间保留完整周期的输出和颜色历史，供运动恢复时重投影。
-                        next.color = history[index].color;
-                    }
-                    continue;
-                }
-
-                output[index] = current;
+                next.lumaDelta = 0;
+                next.flicker = 0;
                 if (surface == 0)
                 {
-                    continue; // 远离几何轮廓的天空盒保持当前帧的采样。
-                }
-
-                next.color = DecodePixel(current);
-                if (!HasHistory())
-                {
+                    // 天空盒使用无抖动投影，远离几何轮廓时直接保留当前颜色。
+                    next.color = DecodePixel(current);
+                    next.inputLuma = 0;
+                    output[index] = current;
                     continue;
                 }
+                next.inputLuma = static_cast<std::uint8_t>(RenderCommon::Luminance(glm::vec3(current)) + 0.5f);
 
-                const glm::vec2 ndc = (glm::vec2(guide) + 0.5f - halfSize) * pixelToNdc;
-                const glm::vec4 previousClip = frame.currentToPreviousClip[surface - 1] * glm::vec4(ndc, depth, 1.0f);
-                if (!(previousClip.w > 0.0f))
+                glm::vec4 previous(0.0f);
+                float previousDepth = 0.0f;
+                float motionLength = 0.0f;
+                if (HasHistory())
                 {
-                    continue;
-                }
-                const glm::vec3 previousNdc = glm::vec3(previousClip) / previousClip.w;
-                // motion 指向上一帧，单位是像素。补偿当前投影的抖动后，
-                // 把 guide 的位移加到当前像素坐标上，从固定网格里的历史采样。
-                const glm::vec2 motion = (glm::vec2(previousNdc) - ndc) / pixelToNdc + jitter;
-                const glm::vec4 previous = SampleHistory(glm::vec2(x, y) + motion, previousNdc.z, surface);
-                if (previous.w <= 0.0f)
-                {
-                    continue;
+                    const glm::vec2 ndc = (glm::vec2(guide) + 0.5f - halfSize) * pixelToNdc;
+                    const glm::vec4 previousClip = frame.currentToPreviousClip[surface - 1] *
+                        glm::vec4(ndc, depth, 1.0f);
+                    if (previousClip.w > 0.0f)
+                    {
+                        const glm::vec3 previousNdc = glm::vec3(previousClip) / previousClip.w;
+                        // 用去掉投影抖动后的运动，从固定网格中查找历史。
+                        const glm::vec2 motion = (glm::vec2(previousNdc) - ndc) / pixelToNdc + jitter;
+                        previous = SampleHistory(glm::vec2(x, y) + motion, surface);
+                        previousDepth = previousNdc.z;
+                        motionLength = glm::length(motion);
+                    }
                 }
 
-                // low 和 high 是当前 3×3 邻域逐通道的颜色上下限，用于限制历史颜色、减少拖影。
-                glm::u8vec4 low = current;
-                glm::u8vec4 high = current;
+                // 同一次邻域读取同时重建当前颜色和计算历史裁剪所用的统计量。
+                glm::vec3 reconstructed(0.0f);
+                float reconstructionWeight = 0.0f;
+                glm::vec3 sum(0.0f);
+                glm::vec3 squaredSum(0.0f);
+                // 轮廓可以借用前景运动，但阴影可见度必须属于中心像素的接收面。
+                const bool trackShadow = receiver == surface && !frame.shadowChanges.empty();
+                float shadowChangeSum = 0.0f;
                 for (int scanY = top; scanY <= bottom; ++scanY)
                 {
                     const std::size_t row = static_cast<std::size_t>(scanY) * width;
+                    const float rowWeight = weightsY[scanY - y + 1];
                     for (int scanX = left; scanX <= right; ++scanX)
                     {
-                        low = glm::min(low, frame.color[row + scanX]);
-                        high = glm::max(high, frame.color[row + scanX]);
+                        const std::size_t neighbor = row + scanX;
+                        const glm::vec3 sample = DecodePixel(frame.color[neighbor]);
+                        const float weight = rowWeight * weightsX[scanX - x + 1];
+                        reconstructed += sample * weight;
+                        reconstructionWeight += weight;
+                        sum += sample;
+                        squaredSum += sample * sample;
+                        if (trackShadow && frame.surface[neighbor] == receiver)
+                        {
+                            shadowChangeSum += frame.shadowChanges[neighbor] * weight;
+                        }
                     }
                 }
-                // 对有效样本归一化得到历史颜色，缺失的采样权重随后用于降低历史的混合比例。
-                const glm::vec3 previousColor = glm::clamp(glm::vec3(previous) / previous.w,
-                                                           DecodePixel(low), DecodePixel(high));
-                // 减少快速移动表面对历史的依赖，并按有效双线性采样权重衰减。
-                const float motionWeight = 1.0f - 0.4f * std::min(glm::length(motion) / 8.0f, 1.0f);
-                const float weight = historyWeight * motionWeight * previous.w;
-                next.color = glm::mix(next.color, previousColor, weight);
+
+                // 运动时收窄空间滤波，避免在历史重新跟上之前抹去细节。
+                constexpr float staticMotionLimit = 0.2f;
+                const float stability = 1.0f - std::min(1.0f, motionLength / staticMotionLimit);
+                constexpr float reconstructionBlend = 0.65f;
+                next.color = glm::mix(DecodePixel(current), reconstructed / reconstructionWeight,
+                                      reconstructionBlend * stability);
+
+                if (previous.w > 0.0f)
+                {
+                    float shadowChange = 0.0f;
+                    if (trackShadow)
+                    {
+                        const float change = std::max(static_cast<float>(frame.shadowChanges[index]),
+                                                      shadowChangeSum / reconstructionWeight) * (1.0f / 255.0f);
+                        // 接近单个 PCF tap 的变化逐步降低权重，显著遮挡变化直接拒绝历史。
+                        shadowChange = glm::smoothstep(0.0625f, 0.25f, change);
+                    }
+                    const HistoryPixel& last = history[index];
+                    const float depthTolerance = 0.02f * std::abs(previousDepth + previousProjectionDepth) + 2e-6f;
+                    // 亚像素抖动可改变覆盖，但真实运动或深度变化应清空亮度趋势。
+                    if (shadowChange == 0.0f && stability > 0.0f && previous.w >= 0.75f && last.surface == surface &&
+                        std::abs(last.depth - previousDepth) <= depthTolerance)
+                    {
+                        const int delta = static_cast<int>(next.inputLuma) - last.inputLuma;
+                        constexpr int minimumChange = 5;
+                        const bool significant = std::abs(delta) >= minimumChange;
+                        next.lumaDelta = significant ? static_cast<std::int16_t>(delta) : last.lumaDelta;
+                        const bool reversal = significant && delta * last.lumaDelta < 0;
+                        next.flicker = static_cast<std::uint8_t>(
+                            std::clamp(last.flicker + (reversal ? 3 : -1), 0, 8));
+                    }
+
+                    // 多次亮暗反转后才逐步放松裁剪，单次亮度变化仍按原范围处理。
+                    const float protection = std::max(0.0f, (next.flicker - 3) / 5.0f) * stability;
+                    const float inverseCount = 1.0f / ((right - left + 1) * (bottom - top + 1));
+                    const glm::vec3 mean = sum * inverseCount;
+                    const glm::vec3 variance =
+                        glm::max(squaredSum * inverseCount - mean * mean, glm::vec3(0.0f));
+                    const glm::vec3 extent = glm::sqrt(variance);
+                    const glm::vec3 historyColor = glm::vec3(previous) / previous.w;
+                    // 亮度变化显著时，历史颜色可能与当前颜色差异过大，裁剪到邻域范围内。
+                    const glm::vec3 clipped = glm::clamp(historyColor, mean - extent, mean + extent);
+                    const glm::vec3 previousColor = glm::mix(clipped, historyColor, protection);
+                    const float motionWeight = 1.0f - std::min(motionLength / 2.0f, 1.0f);
+                    const float weight = glm::mix(baseHistoryWeight, 0.96f, protection) *
+                        motionWeight * previous.w * (1.0f - shadowChange);
+                    next.color = glm::mix(next.color, previousColor, weight);
+                }
                 output[index] = Srgb::EncodePixel(next.color);
             }
         }
@@ -222,10 +258,7 @@ const std::vector<glm::u8vec4>& TemporalAA::Resolve(const TemporalFrame& frame, 
 
     history.swap(nextHistory);
     previousProjectionDepth = projectionDepth;
-    // 运动会结束当前静止周期。重新停下后，从新姿态的样本重新累积。
-    stationarySamples = frame.stationary && !completesCycle ? sampleCount : 0;
-    hasStableOutput = frame.stationary && (hasStableOutput || completesCycle);
-    accumulatedFrames = std::min(accumulatedFrames + 1, SampleCount);
+    hasHistory = true;
     sampleIndex = (sampleIndex + 1) % SampleCount;
     return output;
 }

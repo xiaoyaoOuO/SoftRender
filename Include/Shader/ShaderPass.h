@@ -36,13 +36,15 @@ public:
     void ApplyFxaa(const Rasterizer& rasterizer, PthreadPool& workers);
 
     const std::vector<glm::u8vec4>& GetColorBuffer() const { return colorBuffer; }
+    std::span<const std::uint8_t> GetShadowChanges() const { return shadowChanges; }
 
     ///@brief 为所有平行光生成阴影贴图。必须在 Shade 之前调用。
     ///@param lights - 场景中的光源列表。
     ///@param casterTriangles - 只包含投射者（Object::CastsShadow() 为 true 的物体），用于拟合包围球和深度通道的光栅化。
+    ///@param comparePrevious - 保留上一帧的阴影贴图，用于 TAA 判断遮挡变化。
     ///@note 点光源 / 聚光灯需要 cube shadow map，目前不生成阴影（它们的阴影贴图保持无效）。
     void GenerateShadowMaps(const std::vector<Light>& lights,
-        const std::vector<std::array<Vertex, 3>>& casterTriangles);
+        const std::vector<std::array<Vertex, 3>>& casterTriangles, bool comparePrevious);
 
 private:
     template<bool UseIbl>
@@ -64,7 +66,6 @@ private:
     {
         bool valid = false;
         int size = 0;                                ///< 贴图边长（当前恒为 SHADOW_MAP_SIZE）
-        std::vector<std::uint16_t> depth;            ///< 行主序量化深度，size*size
         glm::vec3 lightDirection{0.0f, -1.0f, 0.0f}; ///< 光的传播方向（单位向量）
         glm::vec3 texelAxisX{0.0f};                  ///< 世界位置 -> 贴图 x 的仿射系数
         glm::vec3 texelAxisY{0.0f};                  ///< 世界位置 -> 贴图 y 的仿射系数
@@ -72,6 +73,9 @@ private:
         float texelWorldSize = 0.0f;                 ///< 一个纹素覆盖的世界尺寸（bias 全部按它换算）
         float depthQuantScale = 1.0f;                ///< 世界深度 -> uint16 的缩放
         float depthQuantOffset = 0.0f;               ///< 世界深度 -> uint16 的偏移
+        std::vector<std::uint16_t> depth;            ///< 行主序量化深度，size*size
+
+        bool operator==(const ShadowMap&) const = default;
     };
 
     // 在光源空间里把三角形光栅化成量化深度贴图（正交投影，取最小深度）。
@@ -84,10 +88,13 @@ private:
         const glm::vec3& worldNormal, float nDotL) const;
 
     std::vector<glm::u8vec4> colorBuffer; ///< 存储颜色缓冲区的向量，用于保存渲染结果。
+    std::vector<std::uint8_t> shadowChanges; // 同一世界位置的直接光可见度变化，255 表示完全改变。
     // 后处理缓冲随帧缓冲尺寸分配，供各帧复用。
     std::vector<float> aaSamples;          // 亮度
     std::vector<glm::u8vec4> aaResult;     // 抗锯齿输出副本
     std::vector<ShadowMap> shadowMaps;     // 与 lights 一一对应（下标相同）
+    std::vector<ShadowMap> previousShadowMaps;
+    std::vector<std::uint8_t> shadowMapChanged;
 
     // 预旋转的 PCF 采样核：[rotation * PCF_TAP_COUNT + tap]，单位是纹素（半径已乘进去）。
     // 每个像素按自己的纹素坐标挑一个角度，把 8 个采样点的 9 级量化打散成细抖动，

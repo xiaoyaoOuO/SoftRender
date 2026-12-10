@@ -97,8 +97,8 @@ private:
 
     // 执行几何准备、光栅化、着色和抗锯齿，返回用于呈现的颜色缓冲。
     const std::vector<glm::u8vec4>& RenderFrame();
-    // 生成光栅化和阴影通道所需的三角形。TAA 有历史时，返回各物体的模型矩阵是否均未变化。
-    bool PrepareTriangles(const glm::mat4& viewProjection);
+    // 生成光栅化和阴影通道所需的三角形，以及 TAA 重投影矩阵。
+    void PrepareTriangles(const glm::mat4& viewProjection);
     void ApplyPendingThreadCount();
 
     std::vector<SceneObject> objects;

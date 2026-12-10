@@ -380,12 +380,12 @@ const std::vector<glm::u8vec4>& World::RenderFrame()
     const glm::mat4 view = camera.getViewMatrix();
     const glm::mat4 projection = camera.getProjectionMatrix();
     const bool useTaa = antiAliasing == AntiAliasingMode::Taa;
-    // 几何光栅化使用抖动投影。原始投影供天空盒、静止判断和下一帧的重投影使用。
+    // 几何光栅化使用抖动投影。原始投影供天空盒和下一帧的重投影使用。
     const glm::mat4 rasterProjection = useTaa ? temporalAA.BeginFrame(projection, width, height) : projection;
-    const bool objectsStationary = PrepareTriangles(rasterProjection * view);
+    PrepareTriangles(rasterProjection * view);
 
     // 阴影贴图必须在光照之前生成：光照阶段用它在光源空间做深度比较。
-    shaderPass.GenerateShadowMaps(lights, shadowCasterTriangles);
+    shaderPass.GenerateShadowMaps(lights, shadowCasterTriangles, useTaa && temporalAA.HasHistory());
 
     rasterizer.Rasterize(ndcTriangles, workers, useTaa);
     std::span<const glm::u8vec4> background;
@@ -400,13 +400,10 @@ const std::vector<glm::u8vec4>& World::RenderFrame()
 
     if (useTaa)
     {
-        const glm::mat4 viewProjection = projection * view;
-        // 用无抖动的矩阵比较相机姿态，避免把 TAA 自己引入的位移算成相机运动。
-        const bool stationary = !temporalAA.HasHistory() ||
-            (objectsStationary && viewProjection == previousViewProjection);
-        previousViewProjection = viewProjection;
+        previousViewProjection = projection * view;
         return temporalAA.Resolve({shaderPass.GetColorBuffer(), rasterizer.GetDepthBuffer(),
-                                   rasterizer.GetSurfaceBuffer(), currentToPreviousClip, stationary}, workers);
+                                   rasterizer.GetSurfaceBuffer(), shaderPass.GetShadowChanges(),
+                                   currentToPreviousClip}, workers);
     }
     if (antiAliasing == AntiAliasingMode::Fxaa)
     {
@@ -415,7 +412,7 @@ const std::vector<glm::u8vec4>& World::RenderFrame()
     return shaderPass.GetColorBuffer();
 }
 
-bool World::PrepareTriangles(const glm::mat4& viewProjection)
+void World::PrepareTriangles(const glm::mat4& viewProjection)
 {
     using RenderCommon::Rasterizer::TrianglesPerBatch;
 
@@ -426,7 +423,6 @@ bool World::PrepareTriangles(const glm::mat4& viewProjection)
     const bool reproject = useTaa && temporalAA.HasHistory();
     // 将 (ndc.x, ndc.y, ndc.z, 1) 逆变换为齐次世界坐标，交给重投影矩阵继续变换。
     const glm::mat4 ndcToWorld = reproject ? glm::inverse(viewProjection) : glm::mat4(1.0f);
-    bool objectsStationary = true;
     if (useTaa)
     {
         previousModelMatrices.resize(objects.size(), glm::mat4(1.0f));
@@ -443,11 +439,9 @@ bool World::PrepareTriangles(const glm::mat4& viewProjection)
             if (reproject)
             {
                 const glm::mat4& previousModel = previousModelMatrices[objectIndex];
-                const bool modelStationary = previousModel == model;
-                objectsStationary = objectsStationary && modelStationary;
                 // 运动物体先撤销当前模型变换，再用上一帧模型矩阵还原同一个点的位置。
                 // 静止物体的这两步相消，可以直接投影到上一帧裁剪空间。
-                const glm::mat4 previousFromWorld = modelStationary ? previousViewProjection
+                const glm::mat4 previousFromWorld = previousModel == model ? previousViewProjection
                     : previousViewProjection * previousModel * glm::inverse(model);
                 currentToPreviousClip[objectIndex] = previousFromWorld * ndcToWorld;
             }
@@ -527,7 +521,6 @@ bool World::PrepareTriangles(const glm::mat4& viewProjection)
             ndcTriangles.insert(ndcTriangles.end(), batch.begin(), batch.end());
         }
     }
-    return objectsStationary;
 }
 
 void World::BuildScene()

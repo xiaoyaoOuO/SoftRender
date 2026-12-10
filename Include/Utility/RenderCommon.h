@@ -251,4 +251,10 @@ namespace RenderCommon
         *seconds = value;
         return true;
     }
+
+    inline float Luminance(const glm::vec3& color)
+    {
+        static constexpr glm::vec3 weights(0.2126f, 0.7152f, 0.0722f);
+        return glm::dot(color, weights);
+    }
 }// namespace RenderCommon

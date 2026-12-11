@@ -9,12 +9,18 @@
 #include "Fragment/Fragment.h"
 #include "Light/LightConfig.h"
 #include "Objects/Light.h"
+#include "Rasterizer/Rasterizer.h"
 #include "Utility/RenderCommon.h"
 #include "glm/glm.hpp"
 
 class PthreadPool;
-class Rasterizer;
 class Environment;
+
+struct ShadowCasterTriangle
+{
+    std::array<Vertex, 3> vertices;
+    const Material* maskMaterial;
+};
 
 struct ShadingDiagnostics
 {
@@ -37,6 +43,7 @@ public:
 
     const std::vector<glm::u8vec4>& GetColorBuffer() const { return colorBuffer; }
     std::span<const std::uint8_t> GetShadowChanges() const { return shadowChanges; }
+    std::span<const std::uint8_t> GetBlendCoverage() const { return blendCoverage; }
 
     ///@brief 为所有平行光生成阴影贴图。必须在 Shade 之前调用。
     ///@param lights - 场景中的光源列表。
@@ -44,13 +51,18 @@ public:
     ///@param comparePrevious - 保留上一帧的阴影贴图，用于 TAA 判断遮挡变化。
     ///@note 点光源 / 聚光灯需要 cube shadow map，目前不生成阴影（它们的阴影贴图保持无效）。
     void GenerateShadowMaps(const std::vector<Light>& lights,
-        const std::vector<std::array<Vertex, 3>>& casterTriangles, bool comparePrevious);
+        const std::vector<ShadowCasterTriangle>& casterTriangles, bool comparePrevious);
 
 private:
     template<bool UseIbl>
-    void ShadeFragments(const std::vector<std::pair<std::size_t, Fragment>>& fragments,
+    void ShadeBand(const Rasterizer& rasterizer, std::size_t band,
         const std::vector<Light>& lights, const glm::vec3& cameraPosition,
-        const WorldLightConfig& lightConfig,const Environment* environment);
+        const WorldLightConfig& lightConfig, const Environment* environment, const PthreadPool& workers);
+
+    template<bool UseIbl>
+    glm::vec3 ShadeFragment(const Fragment& fragment, const std::vector<Light>& lights,
+        const glm::vec3& cameraPosition, const WorldLightConfig& lightConfig,
+        const Environment* environment, const glm::vec3& environmentTerm, std::uint8_t* shadowChange) const;
 
     // PCF 采样核规模：每个像素 8 个 Vogel 盘采样点 + 16 种预旋转角度。
     static constexpr int PCF_TAP_COUNT = RenderCommon::Shadow::PcfTapCount;
@@ -79,7 +91,7 @@ private:
     };
 
     // 在光源空间里把三角形光栅化成量化深度贴图（正交投影，取最小深度）。
-    void RasterizeShadowMap(const std::vector<std::array<Vertex, 3>>& triangles, ShadowMap& shadowMap) const;
+    void RasterizeShadowMap(const std::vector<ShadowCasterTriangle>& triangles, ShadowMap& shadowMap) const;
 
     // 返回 0..1 的可见度：1 = 完全受光，0 = 完全在阴影里。
     // nDotL 由调用方算好传入（它已经算过 dot(normal, lightDir)，避免重复计算）。
@@ -89,6 +101,15 @@ private:
 
     std::vector<glm::u8vec4> colorBuffer; ///< 存储颜色缓冲区的向量，用于保存渲染结果。
     std::vector<std::uint8_t> shadowChanges; // 同一世界位置的直接光可见度变化，255 表示完全改变。
+    std::vector<std::uint8_t> blendCoverage;
+    std::vector<glm::ivec4> blendBandBounds; // minX, maxX, minY, maxY
+    struct BlendScratch
+    {
+        std::vector<std::uint32_t> heads;
+        std::vector<Rasterizer::BlendHit> hits;
+        std::vector<std::uint32_t> sorted;
+    };
+    std::vector<BlendScratch> blendScratch;
     // 后处理缓冲随帧缓冲尺寸分配，供各帧复用。
     std::vector<float> aaSamples;          // 亮度
     std::vector<glm::u8vec4> aaResult;     // 抗锯齿输出副本

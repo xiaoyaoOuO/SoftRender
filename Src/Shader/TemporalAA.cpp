@@ -85,7 +85,7 @@ glm::vec4 TemporalAA::SampleHistory(glm::vec2 position, std::uint32_t surface) c
         for (int x = 0; x < 2; ++x)
         {
             const HistoryPixel& tap = history[row + columns[x]];
-            if (tap.surface == surface)
+            if (tap.surface == surface && !tap.blendAffected)
             {
                 result += glm::vec4(tap.color, 1.0f) * (weightsX[x] * weightsY[y]);
             }
@@ -138,13 +138,25 @@ const std::vector<glm::u8vec4>& TemporalAA::Resolve(const TemporalFrame& frame, 
                     }
                 }
 
+                bool blendAffected = false;
+                if (!frame.blendCoverage.empty())
+                {
+                    for (int scanY = top; scanY <= bottom && !blendAffected; ++scanY)
+                    {
+                        const std::size_t row = static_cast<std::size_t>(scanY) * width;
+                        const auto first = frame.blendCoverage.begin() + row + left;
+                        blendAffected = std::any_of(first, first + (right - left + 1),
+                            [](std::uint8_t coverage) { return coverage != 0; });
+                    }
+                }
 
                 HistoryPixel& next = nextHistory[index];
                 next.surface = surface;
                 next.depth = depth;
                 next.lumaDelta = 0;
                 next.flicker = 0;
-                if (surface == 0)
+                next.blendAffected = blendAffected;
+                if (surface == 0 && !blendAffected)
                 {
                     // 天空盒使用无抖动投影，远离几何轮廓时直接保留当前颜色。
                     next.color = DecodePixel(current);
@@ -157,7 +169,7 @@ const std::vector<glm::u8vec4>& TemporalAA::Resolve(const TemporalFrame& frame, 
                 glm::vec4 previous(0.0f);
                 float previousDepth = 0.0f;
                 float motionLength = 0.0f;
-                if (HasHistory())
+                if (HasHistory() && !blendAffected)
                 {
                     const glm::vec2 ndc = (glm::vec2(guide) + 0.5f - halfSize) * pixelToNdc;
                     const glm::vec4 previousClip = frame.currentToPreviousClip[surface - 1] *
@@ -222,6 +234,7 @@ const std::vector<glm::u8vec4>& TemporalAA::Resolve(const TemporalFrame& frame, 
                     const float depthTolerance = 0.02f * std::abs(previousDepth + previousProjectionDepth) + 2e-6f;
                     // 亚像素抖动可改变覆盖，但真实运动或深度变化应清空亮度趋势。
                     if (shadowChange == 0.0f && stability > 0.0f && previous.w >= 0.75f && last.surface == surface &&
+                        !last.blendAffected &&
                         std::abs(last.depth - previousDepth) <= depthTolerance)
                     {
                         const int delta = static_cast<int>(next.inputLuma) - last.inputLuma;

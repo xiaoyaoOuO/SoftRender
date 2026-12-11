@@ -5,6 +5,11 @@
 #include <new>
 #include <stdexcept>
 
+namespace
+{
+thread_local std::size_t workerIndex = 0;
+}
+
 PthreadPool::~PthreadPool()
 {
     Stop();
@@ -16,6 +21,7 @@ PthreadPool::~PthreadPool()
 int PthreadPool::Start(std::size_t workerCount)
 {
     Stop();
+    nextWorkerIndex = 0;
     if (workerCount <= 1)
     {
         return 0;
@@ -41,6 +47,11 @@ int PthreadPool::Start(std::size_t workerCount)
         threads.push_back(thread);
     }
     return 0;
+}
+
+std::size_t PthreadPool::GetCurrentWorkerIndex() const
+{
+    return threads.empty() ? 0 : workerIndex;
 }
 
 void PthreadPool::Stop()
@@ -117,6 +128,7 @@ void* PthreadPool::RunWorker(void* pool)
 void PthreadPool::Work()
 {
     pthread_mutex_lock(&mutex);
+    workerIndex = nextWorkerIndex++;
     for (;;)
     {
         while (!stopping && nextTask == taskCount)

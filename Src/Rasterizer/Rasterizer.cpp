@@ -4,8 +4,8 @@
 #include "Utility/PthreadPool.h"
 #include "Utility/RenderCommon.h"
 #include <algorithm>
-#include <chrono>
 #include <cmath>
+#include <stdexcept>
 
 using RenderCommon::Rasterizer::RowsPerBand;
 
@@ -26,13 +26,55 @@ struct Rasterizer::PreparedTriangle
 {
     const std::array<VertexOut, 3>* triangle = nullptr;
     std::array<glm::vec2, 3> screenPositions;
-    std::array<float, 3> depths;
     int minX, maxX, minY, maxY;
     float invArea;
+    double depthOrigin, depthDx, depthDy;
     float dAdx, dAdy;
     float dNudx, dNudy, dNvdx, dNvdy;
+    AlphaMode alphaMode;
     const Texture2D* diffuseTexture;
-    float textureWidth, textureHeight;
+    const Texture2D* alphaTexture;
+
+    double DepthAtRow(int y) const
+    {
+        return depthOrigin + (y + 0.5) * depthDy;
+    }
+
+    float DepthAtPixel(int x, double rowDepth) const
+    {
+        return static_cast<float>(rowDepth + (x + 0.5) * depthDx);
+    }
+
+    glm::vec2 InterpolateUv(float p0, float p1, float p2, float invSum) const
+    {
+        return ((*triangle)[0].uv * p0 + (*triangle)[1].uv * p1 + (*triangle)[2].uv * p2) * invSum;
+    }
+
+    float ComputeLod(const Texture2D& texture, const glm::vec2& uv, float a) const
+    {
+        if (std::abs(a) <= RasterizerUtils::EPSILON)
+        {
+            return 0.0f;
+        }
+        const glm::vec2 uvDx((dNudx - uv.x * dAdx) / a, (dNvdx - uv.y * dAdx) / a);
+        const glm::vec2 uvDy((dNudy - uv.x * dAdy) / a, (dNvdy - uv.y * dAdy) / a);
+        return texture.ComputeLod(uvDx, uvDy);
+    }
+
+    float SampleAlpha(const std::array<float, 3>& barycentric) const
+    {
+        const Material& material = *(*triangle)[0].material;
+        if (!alphaTexture)
+        {
+            return material.GetOpacity();
+        }
+        const float p0 = barycentric[0] * (*triangle)[0].inv_w;
+        const float p1 = barycentric[1] * (*triangle)[1].inv_w;
+        const float p2 = barycentric[2] * (*triangle)[2].inv_w;
+        const float a = p0 + p1 + p2;
+        const glm::vec2 uv = InterpolateUv(p0, p1, p2, 1.0f / a);
+        return material.ComputeAlpha(uv, ComputeLod(*alphaTexture, uv, a));
+    }
 };
 
 Rasterizer::Rasterizer() : Rasterizer(1, 1)
@@ -87,7 +129,10 @@ void Rasterizer::Rasterize(const std::vector<std::array<VertexOut, 3>>& triangle
     for (Band& band : bands)
     {
         band.triangles.clear();
+        band.blendTriangles.clear();
     }
+    hasBlendTriangles = false;
+    hasMaskTriangles = false;
     // 按输入顺序分桶，保留同一像素上等深度的先后关系。
     for (std::size_t i = 0; i < preparedTriangles.size(); ++i)
     {
@@ -98,9 +143,21 @@ void Rasterizer::Rasterize(const std::vector<std::array<VertexOut, 3>>& triangle
         }
         const int firstBand = prepared.minY / RowsPerBand;
         const int lastBand = prepared.maxY / RowsPerBand;
-        for (int band = firstBand; band <= lastBand; ++band)
+        if (prepared.alphaMode == AlphaMode::Blend)
         {
-            bands[band].triangles.push_back(i);
+            hasBlendTriangles = true;
+            for (int band = firstBand; band <= lastBand; ++band)
+            {
+                bands[band].blendTriangles.push_back(static_cast<std::uint32_t>(i));
+            }
+        }
+        else
+        {
+            hasMaskTriangles |= prepared.alphaMode == AlphaMode::Mask;
+            for (int band = firstBand; band <= lastBand; ++band)
+            {
+                bands[band].triangles.push_back(i);
+            }
         }
     }
 
@@ -119,6 +176,13 @@ void Rasterizer::Rasterize(const std::vector<std::array<VertexOut, 3>>& triangle
 void Rasterizer::PrepareTriangle(const std::array<VertexOut, 3>& triangle, PreparedTriangle& prepared) const
 {
     prepared.triangle = nullptr;
+    const Material* material = triangle[0].material;
+    const AlphaMode mode = material ? material->GetAlphaMode() : AlphaMode::Opaque;
+    if ((mode == AlphaMode::Blend && material->GetOpacity() == 0.0f) ||
+        (mode == AlphaMode::Mask && material->GetOpacity() < material->GetAlphaCutoff()))
+    {
+        return;
+    }
     if (IsOutsideScreen(triangle))
     {
         return;
@@ -131,7 +195,6 @@ void Rasterizer::PrepareTriangle(const std::array<VertexOut, 3>& triangle, Prepa
     {
         const glm::vec4& ndc = triangle[i].clipSpacePosition;
         screenPositions[i] = glm::vec2((ndc.x + 1.0f) * halfWidth, (1.0f - ndc.y) * halfHeight);
-        prepared.depths[i] = ndc.z;
     }
 
     // 计算屏幕空间包围盒并钳制到帧缓冲范围内
@@ -151,16 +214,34 @@ void Rasterizer::PrepareTriangle(const std::array<VertexOut, 3>& triangle, Prepa
     }
     const float invArea = 1.0f / area;
 
-    prepared.triangle = &triangle;
     prepared.minX = minX;
     prepared.maxX = maxX;
     prepared.minY = minY;
     prepared.maxY = maxY;
     prepared.invArea = invArea;
 
-    const Material* material = triangle[0].material;
+    // 透明或镂空与不透明共面时用相同的深度平面比较，避免覆盖规则的舍入差异。
+    const glm::dvec2 origin(screenPositions[0]);
+    const glm::dvec2 edge1 = glm::dvec2(screenPositions[1]) - origin;
+    const glm::dvec2 edge2 = glm::dvec2(screenPositions[2]) - origin;
+    const double depth0 = triangle[0].clipSpacePosition.z;
+    const double depth1 = triangle[1].clipSpacePosition.z - depth0;
+    const double depth2 = triangle[2].clipSpacePosition.z - depth0;
+    const double depthArea = edge1.x * edge2.y - edge1.y * edge2.x;
+    if (std::abs(depthArea) < RasterizerUtils::EPSILON)
+    {
+        return;
+    }
+    const double inverseDepthArea = 1.0 / depthArea;
+    prepared.depthDx = (depth1 * edge2.y - depth2 * edge1.y) * inverseDepthArea;
+    prepared.depthDy = (edge1.x * depth2 - edge2.x * depth1) * inverseDepthArea;
+    prepared.depthOrigin = depth0 - prepared.depthDx * origin.x - prepared.depthDy * origin.y;
+    prepared.triangle = &triangle;
+
+    prepared.alphaMode = mode;
     prepared.diffuseTexture = material && material->HasDiffuseTexture() ? material->GetDiffuseTexture() : nullptr;
-    if (prepared.diffuseTexture)
+    prepared.alphaTexture = mode != AlphaMode::Opaque ? material->GetAlphaTexture() : nullptr;
+    if (prepared.diffuseTexture || prepared.alphaTexture)
     {
         // 透视校正属性 attr = N / A，其中 A = Σ b_i * inv_w_i、N = Σ b_i * attr_i * inv_w_i，
         // b_i 是屏幕空间重心坐标。
@@ -185,8 +266,82 @@ void Rasterizer::PrepareTriangle(const std::array<VertexOut, 3>& triangle, Prepa
         prepared.dNvdx = db0dx * uv0.y * iw0 + db1dx * uv1.y * iw1 + db2dx * uv2.y * iw2;
         prepared.dNvdy = db0dy * uv0.y * iw0 + db1dy * uv1.y * iw1 + db2dy * uv2.y * iw2;
 
-        prepared.textureWidth = static_cast<float>(prepared.diffuseTexture->GetWidth());
-        prepared.textureHeight = static_cast<float>(prepared.diffuseTexture->GetHeight());
+    }
+}
+
+template<bool TopLeft, class Visit>
+void Rasterizer::VisitVisibleSamples(const PreparedTriangle& prepared, int firstRow, int rowCount, Visit visit) const
+{
+    const int minY = std::max(prepared.minY, firstRow);
+    const int maxY = std::min(prepared.maxY, firstRow + rowCount - 1);
+    std::array<RasterizerUtils::TopLeftEdge, 3> edges;
+    double inverseArea = 0.0;
+    if constexpr (TopLeft)
+    {
+        edges = RasterizerUtils::TopLeftEdges(prepared.screenPositions, prepared.invArea);
+        const auto& origin = prepared.screenPositions[0];
+        inverseArea = 1.0 / edges[0].Evaluate(origin.x, origin.y);
+    }
+    for (int y = minY; y <= maxY; ++y)
+    {
+        // 逐像素比较深度，避免覆盖规则的舍入差异。
+        const std::size_t row = static_cast<std::size_t>(y) * width;
+        const double rowDepth = TopLeft || hasMaskTriangles ? prepared.DepthAtRow(y) : 0.0;
+        for (int x = prepared.minX; x <= prepared.maxX; ++x)
+        {
+            std::array<float, 3> barycentric;
+            const std::size_t index = row + x;
+            float depth;
+            float comparisonDepth;
+            float occluderDepth = depthBuffer[index];
+            if constexpr (TopLeft)
+            {
+                const double e0 = edges[0].Evaluate(x + 0.5, y + 0.5);
+                const double e1 = edges[1].Evaluate(x + 0.5, y + 0.5);
+                const double e2 = edges[2].Evaluate(x + 0.5, y + 0.5);
+                if (!edges[0].Contains(e0) || !edges[1].Contains(e1) || !edges[2].Contains(e2))
+                {
+                    continue;
+                }
+                barycentric = {static_cast<float>(e0 * inverseArea), static_cast<float>(e1 * inverseArea),
+                               static_cast<float>(e2 * inverseArea)};
+                depth = comparisonDepth = prepared.DepthAtPixel(x, rowDepth);
+                const std::size_t winner = winningTriangle[index];
+                if (winner != RasterizerUtils::NO_TRIANGLE)
+                {
+                    const PreparedTriangle& occluder = preparedTriangles[winner];
+                    if (occluder.alphaMode == AlphaMode::Opaque)
+                    {
+                        occluderDepth = occluder.DepthAtPixel(x, occluder.DepthAtRow(y));
+                    }
+                }
+            }
+            else
+            {
+                barycentric = BarycentricAt(prepared.screenPositions, prepared.invArea, x, y);
+                if (barycentric[0] < -RasterizerUtils::EPSILON || barycentric[1] < -RasterizerUtils::EPSILON ||
+                    barycentric[2] < -RasterizerUtils::EPSILON)
+                {
+                    continue;
+                }
+                const auto& triangle = *prepared.triangle;
+                depth = barycentric[0] * triangle[0].clipSpacePosition.z +
+                        barycentric[1] * triangle[1].clipSpacePosition.z +
+                        barycentric[2] * triangle[2].clipSpacePosition.z;
+                comparisonDepth = depth;
+                if (hasMaskTriangles && winningTriangle[index] != RasterizerUtils::NO_TRIANGLE &&
+                    preparedTriangles[winningTriangle[index]].alphaMode == AlphaMode::Mask)
+                {
+                    comparisonDepth = prepared.DepthAtPixel(x, rowDepth);
+                }
+            }
+
+            // 不透明缓冲仍保留原插值深度，重投影沿用该表面的深度。
+            if (comparisonDepth < occluderDepth)
+            {
+                visit(x, y, index, depth, barycentric);
+            }
+        }
     }
 }
 
@@ -209,43 +364,93 @@ void Rasterizer::RasterizeBand(std::size_t bandIndex)
     band.minY = height;
     band.maxY = -1;
 
+    // 光栅化不透明和镂空三角形，保留每个像素的获胜三角形索引。
     for (const std::size_t triangleIndex : band.triangles)
     {
         const PreparedTriangle& prepared = preparedTriangles[triangleIndex];
-        const int minX = prepared.minX;
-        const int maxX = prepared.maxX;
-        const int minY = std::max(prepared.minY, firstRow);
-        const int maxY = std::min(prepared.maxY, firstRow + rowCount - 1);
-
-        for (int y = minY; y <= maxY; ++y)
+        const auto writeDepth = [&](int x, int y, std::size_t index, float depth, const auto&) {
+            depthBuffer[index] = depth;
+            winningTriangle[index] = triangleIndex;
+            band.minX = std::min(band.minX, x);
+            band.maxX = std::max(band.maxX, x);
+            band.minY = std::min(band.minY, y);
+            band.maxY = std::max(band.maxY, y);
+        };
+        if (prepared.alphaMode == AlphaMode::Mask)
         {
-            const std::size_t row = static_cast<std::size_t>(y) * width;
-            for (int x = minX; x <= maxX; ++x)
-            {
-                const auto [w0, w1, w2] = BarycentricAt(prepared.screenPositions, prepared.invArea, x, y);
-                if (w0 < -RasterizerUtils::EPSILON || w1 < -RasterizerUtils::EPSILON || w2 < -RasterizerUtils::EPSILON)
-                {
-                    continue;
-                }
-
-                const auto& depths = prepared.depths;
-                const float pixelDepth = w0 * depths[0] + w1 * depths[1] + w2 * depths[2];
-                const std::size_t index = row + x;
-                // 严格小于使等深度的像素保留先提交的三角形。
-                if (pixelDepth < depthBuffer[index])
-                {
-                    depthBuffer[index] = pixelDepth;
-                    winningTriangle[index] = triangleIndex;
-                    band.minX = std::min(band.minX, x);
-                    band.maxX = std::max(band.maxX, x);
-                    band.minY = std::min(band.minY, y);
-                    band.maxY = std::max(band.maxY, y);
-                }
-            }
+            const float cutoff = (*prepared.triangle)[0].material->GetAlphaCutoff();
+            VisitVisibleSamples<true>(prepared, firstRow, rowCount,
+                [&](int x, int y, std::size_t index, float depth, const auto& barycentric) {
+                    if (prepared.SampleAlpha(barycentric) >= cutoff)
+                    {
+                        writeDepth(x, y, index, depth, barycentric);
+                    }
+                });
+        }
+        else
+        {
+            VisitVisibleSamples<false>(prepared, firstRow, rowCount, writeDepth);
         }
     }
 
     GenerateFragments(band);
+}
+
+void Rasterizer::CollectBlendHits(std::size_t band, std::vector<std::uint32_t>& heads,
+                                  std::vector<BlendHit>& hits) const
+{
+    const int firstRow = static_cast<int>(band) * RowsPerBand;
+    const int rowCount = std::min(RowsPerBand, height - firstRow);
+    const std::size_t firstPixel = static_cast<std::size_t>(firstRow) * width;
+    heads.assign(static_cast<std::size_t>(rowCount) * width, NO_BLEND_HIT);
+    hits.clear();
+
+    for (const std::uint32_t triangle : bands[band].blendTriangles)
+    {
+        const PreparedTriangle& prepared = preparedTriangles[triangle];
+        // 将该分桶的blend三角形串成一个链表
+        std::function<void(int, int, std::size_t, float, const std::array<float, 3>&)> visit = [&](int, int, std::size_t index, float depth, const std::array<float, 3>& barycentric) {
+            const float alpha = prepared.SampleAlpha(barycentric);
+            if (alpha > 0.0f)
+            {
+                std::uint32_t& head = heads[index - firstPixel];
+                const auto hitIndex = static_cast<std::uint32_t>(hits.size());
+                hits.push_back({triangle, head, depth, alpha});
+                head = hitIndex;
+            }
+        };
+        VisitVisibleSamples<true>(prepared, firstRow, rowCount, visit);
+    }
+}
+
+Fragment Rasterizer::GetBlendFragment(std::uint32_t triangle, int x, int y) const
+{
+    return InterpolateFragment(preparedTriangles[triangle], x, y);
+}
+
+Fragment Rasterizer::InterpolateFragment(const PreparedTriangle& prepared, int x, int y) const
+{
+    const auto& triangle = *prepared.triangle;
+    const auto [w0, w1, w2] = BarycentricAt(prepared.screenPositions, prepared.invArea, x, y);
+    const Color pixel = triangle[0].color * w0 + triangle[1].color * w1 + triangle[2].color * w2;
+    const float p0 = w0 * triangle[0].inv_w;
+    const float p1 = w1 * triangle[1].inv_w;
+    const float p2 = w2 * triangle[2].inv_w;
+    const float a = p0 + p1 + p2;
+    const float invSum = 1.0f / a;
+    const glm::vec4 worldPosition = (triangle[0].worldPosition * p0 + triangle[1].worldPosition * p1 +
+                                     triangle[2].worldPosition * p2) * invSum;
+    const glm::vec3 worldNormal = glm::normalize(
+        (triangle[0].worldNormal * p0 + triangle[1].worldNormal * p1 + triangle[2].worldNormal * p2) * invSum);
+
+    glm::vec2 uv(0.0f);
+    float uvLod = 0.0f;
+    if (prepared.diffuseTexture)
+    {
+        uv = prepared.InterpolateUv(p0, p1, p2, invSum);
+        uvLod = prepared.ComputeLod(*prepared.diffuseTexture, uv, a);
+    }
+    return Fragment(worldPosition, worldNormal, uv, uvLod, triangle[0].material, pixel);
 }
 
 void Rasterizer::GenerateFragments(Band& band)
@@ -262,52 +467,12 @@ void Rasterizer::GenerateFragments(Band& band)
                 continue;
             }
             const PreparedTriangle& prepared = preparedTriangles[winner];
-            const auto& triangle = *prepared.triangle;
             if (!surfaceBuffer.empty())
             {
                 // 三个顶点共享同一个物体标记，取其中一个即可。
-                surfaceBuffer[index] = triangle[0].surfaceId;
+                surfaceBuffer[index] = (*prepared.triangle)[0].surfaceId;
             }
-            const auto [w0, w1, w2] = BarycentricAt(prepared.screenPositions, prepared.invArea, x, y);
-            const Color pixel = triangle[0].color * w0 + triangle[1].color * w1 + triangle[2].color * w2;
-            const float p0 = w0 * triangle[0].inv_w;
-            const float p1 = w1 * triangle[1].inv_w;
-            const float p2 = w2 * triangle[2].inv_w;
-            const float a = p0 + p1 + p2;
-            const float invSum = 1.0f / a;
-            const glm::vec4 worldPosition = (triangle[0].worldPosition * p0 + triangle[1].worldPosition * p1 +
-                                             triangle[2].worldPosition * p2) * invSum;
-            const glm::vec3 worldNormal = glm::normalize(
-                (triangle[0].worldNormal * p0 + triangle[1].worldNormal * p1 + triangle[2].worldNormal * p2) * invSum);
-
-            glm::vec2 uv(0.0f);
-            float uvLod = 0.0f;
-            if (prepared.diffuseTexture)
-            {
-                uv = (triangle[0].uv * p0 + triangle[1].uv * p1 + triangle[2].uv * p2) * invSum;
-                // 取每个像素在 UV 空间两个方向中较大的纹素跨度。
-                if (std::abs(a) > RasterizerUtils::EPSILON)
-                {
-                    const float dudx = (prepared.dNudx - uv.x * prepared.dAdx) / a;
-                    const float dudy = (prepared.dNudy - uv.x * prepared.dAdy) / a;
-                    const float dvdx = (prepared.dNvdx - uv.y * prepared.dAdx) / a;
-                    const float dvdy = (prepared.dNvdy - uv.y * prepared.dAdy) / a;
-                    const float texelsPerPixelX =
-                        std::sqrt((dudx * prepared.textureWidth) * (dudx * prepared.textureWidth) +
-                                  (dvdx * prepared.textureHeight) * (dvdx * prepared.textureHeight));
-                    const float texelsPerPixelY =
-                        std::sqrt((dudy * prepared.textureWidth) * (dudy * prepared.textureWidth) +
-                                  (dvdy * prepared.textureHeight) * (dvdy * prepared.textureHeight));
-                    const float texelsPerPixel = std::max(texelsPerPixelX, texelsPerPixelY);
-                    if (texelsPerPixel > 1.0f)
-                    {
-                        uvLod = std::log2(texelsPerPixel);
-                    }
-                }
-            }
-
-            band.fragments.emplace_back(index,
-                Fragment(worldPosition, worldNormal, uv, uvLod, triangle[0].material, pixel));
+            band.fragments.emplace_back(index, InterpolateFragment(prepared, x, y));
         }
     }
 }

@@ -5,22 +5,25 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
-#include <limits>
+#include <memory>
 #include <vector>
 
 #include <stb_image.h>
 
 namespace
 {
-// 把 stbi 的解码缓冲区拷贝进 level 0，并释放 stbi 的缓冲区。
-// 调用方保证 data 非空、width/height 为正；stbi 的 desired_channels = 3 保证
-// 每个像素正好 3 字节。
-void StoreDecodedPixels(unsigned char* data, int width, int height, std::vector<std::uint8_t>& pixels)
+template<class Fetch>
+auto SampleBilinear(int width, int height, const glm::vec2& uv, Fetch fetch)
 {
-    const std::size_t byteCount =
-        static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 3u;
-    pixels.assign(data, data + byteCount);
-    stbi_image_free(data);
+    const glm::vec2 size(width, height);
+    const glm::vec2 pixel = glm::clamp(uv * size - 0.5f, glm::vec2(0.0f), size - 1.0f);
+    const glm::ivec2 low(pixel);
+    const glm::ivec2 high = glm::min(low + 1, glm::ivec2(width - 1, height - 1));
+    const glm::vec2 t = pixel - glm::vec2(low);
+    const std::size_t top = static_cast<std::size_t>(low.y) * width;
+    const std::size_t bottom = static_cast<std::size_t>(high.y) * width;
+    return glm::mix(glm::mix(fetch(top + low.x), fetch(top + high.x), t.x),
+                    glm::mix(fetch(bottom + low.x), fetch(bottom + high.x), t.x), t.y);
 }
 
 // 解码失败时把 stbi 的原因写进调用方的 error（error 可以为空）。
@@ -35,7 +38,7 @@ void WriteLoadError(std::string* error, const char* fallback)
 }
 } // 命名空间
 
-bool Texture2D::LoadFromFile(const std::filesystem::path& path, std::string* error)
+bool Texture2D::LoadFromFile(const std::filesystem::path& path, std::string* error, Usage usage)
 {
     Reset();
 
@@ -45,7 +48,7 @@ bool Texture2D::LoadFromFile(const std::filesystem::path& path, std::string* err
     int w = 0;
     int h = 0;
     int channels = 0;
-    // desired_channels = 3：统一解码成 RGB8，alpha 直接丢弃。
+    const bool scalar = usage == Usage::Opacity;
 #ifdef _WIN32
     std::FILE* file = _wfopen(path.c_str(), L"rb");
 #else
@@ -59,7 +62,8 @@ bool Texture2D::LoadFromFile(const std::filesystem::path& path, std::string* err
         }
         return false;
     }
-    unsigned char* data = stbi_load_from_file(file, &w, &h, &channels, 3);
+    std::unique_ptr<unsigned char, decltype(&stbi_image_free)> data(
+        stbi_load_from_file(file, &w, &h, &channels, scalar ? 1 : 4), stbi_image_free);
     std::fclose(file);
     if (data == nullptr)
     {
@@ -71,18 +75,35 @@ bool Texture2D::LoadFromFile(const std::filesystem::path& path, std::string* err
     height = h;
     sourcePath = path;
 
-    mipLevels.clear();
-    mipLevels.emplace_back();
-    mipLevels.back().width = w;
-    mipLevels.back().height = h;
-    StoreDecodedPixels(data, w, h, mipLevels.back().pixels);
+    MipLevel& base = mipLevels.emplace_back();
+    base.width = w;
+    base.height = h;
+    const std::size_t count = static_cast<std::size_t>(w) * h;
+    if (!scalar)
+    {
+        base.pixels.resize(count * 3);
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            std::copy_n(data.get() + 4 * i, 3, base.pixels.data() + 3 * i);
+        }
+    }
+    if (scalar || channels == 2 || channels == 4)
+    {
+        base.alpha.resize(count);
+        const std::size_t stride = scalar ? 1 : 4;
+        const std::size_t channel = scalar ? 0 : 3;
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            base.alpha[i] = data.get()[stride * i + channel] * (1.0f / 255.0f);
+        }
+    }
+    data.reset();
     BuildMipChain();
     return true;
 }
 
-glm::vec3 Texture2D::FetchLinear(const MipLevel& level, int x, int y) const
+glm::vec3 Texture2D::FetchLinear(const MipLevel& level, std::size_t index) const
 {
-    const std::size_t index = static_cast<std::size_t>(y) * level.width + x;
     if (!level.linearPixels.empty())
     {
         return level.linearPixels[index];
@@ -94,18 +115,18 @@ glm::vec3 Texture2D::FetchLinear(const MipLevel& level, int x, int y) const
 glm::vec3 Texture2D::SampleLinearLevel(int level, const glm::vec2& uv) const
 {
     const MipLevel& mip = mipLevels[level];
-    const glm::vec2 size(mip.width, mip.height);
-    const glm::vec2 pixel = glm::clamp(uv * size - 0.5f, glm::vec2(0.0f), size - 1.0f);
-    const glm::ivec2 low(pixel);
-    const glm::ivec2 high = glm::min(low + 1, glm::ivec2(mip.width - 1, mip.height - 1));
-    const glm::vec2 t = pixel - glm::vec2(low);
-    return glm::mix(glm::mix(FetchLinear(mip, low.x, low.y), FetchLinear(mip, high.x, low.y), t.x),
-                    glm::mix(FetchLinear(mip, low.x, high.y), FetchLinear(mip, high.x, high.y), t.x), t.y);
+    return SampleBilinear(mip.width, mip.height, uv, [&](std::size_t i) { return FetchLinear(mip, i); });
+}
+
+float Texture2D::SampleAlphaLevel(int level, const glm::vec2& uv) const
+{
+    const MipLevel& mip = mipLevels[level];
+    return SampleBilinear(mip.width, mip.height, uv, [&](std::size_t i) { return mip.alpha[i]; });
 }
 
 glm::vec3 Texture2D::SampleLinear(const glm::vec2& uv, float lod) const
 {
-    if (!IsValid())
+    if (!HasColor())
     {
         return glm::vec3(1.0f, 0.0f, 1.0f);
     }
@@ -117,9 +138,30 @@ glm::vec3 Texture2D::SampleLinear(const glm::vec2& uv, float lod) const
     return fraction > 0.0f ? glm::mix(base, SampleLinearLevel(level + 1, uv), fraction) : base;
 }
 
+float Texture2D::SampleAlpha(const glm::vec2& uv, float lod) const
+{
+    if (!HasAlpha())
+    {
+        return 1.0f;
+    }
+    const float clampedLod = std::clamp(lod, 0.0f, static_cast<float>(GetMipLevelCount() - 1));
+    const int level = static_cast<int>(clampedLod);
+    const float fraction = clampedLod - level;
+    const float base = SampleAlphaLevel(level, uv);
+    return fraction > 0.0f ? glm::mix(base, SampleAlphaLevel(level + 1, uv), fraction) : base;
+}
+
+float Texture2D::ComputeLod(const glm::vec2& uvDx, const glm::vec2& uvDy) const
+{
+    const glm::vec2 size(width, height);
+    const float texelsPerPixel = std::max(glm::length(uvDx * size), glm::length(uvDy * size));
+    return texelsPerPixel > 1.0f ? std::log2(texelsPerPixel) : 0.0f;
+}
+
 void Texture2D::BuildMipChain()
 {
-    mipLevels.resize(1); // 只保留 level 0（调用方已填好）
+    const bool hasColor = HasColor();
+    const bool hasAlpha = HasAlpha();
     while (mipLevels.back().width > 1 || mipLevels.back().height > 1)
     {
         const MipLevel& source = mipLevels.back();
@@ -127,42 +169,53 @@ void Texture2D::BuildMipChain()
         MipLevel next;
         next.width = std::max(1, source.width / 2);
         next.height = std::max(1, source.height / 2);
-        next.pixels.assign(static_cast<std::size_t>(next.width) * static_cast<std::size_t>(next.height) * 3u, 0);
-        next.linearPixels.resize(static_cast<std::size_t>(next.width) * next.height);
+        const std::size_t count = static_cast<std::size_t>(next.width) * next.height;
+        if (hasColor)
+        {
+            next.linearPixels.resize(count);
+        }
+        if (hasAlpha)
+        {
+            next.alpha.resize(count);
+        }
+        const auto sourceIndex = [&source](int x, int y) {
+            return static_cast<std::size_t>(y) * source.width + x;
+        };
 
         for (int y = 0; y < next.height; ++y)
         {
             for (int x = 0; x < next.width; ++x)
             {
-                // 2x2 box 下采样；源宽高为奇数时按边界 clamp 重复最后一列/行，
-                // 这样 1x1 / 奇数尺寸也能收敛。
-                const int sx0 = std::min(x * 2, source.width - 1);
-                const int sx1 = std::min(x * 2 + 1, source.width - 1);
-                const int sy0 = std::min(y * 2, source.height - 1);
-                const int sy1 = std::min(y * 2 + 1, source.height - 1);
-
-                const auto texel = [&source](int sx, int sy, int channel) -> std::uint32_t
+                const std::size_t index = static_cast<std::size_t>(y) * next.width + x;
+                if (hasColor)
                 {
-                    const std::size_t index =
-                        (static_cast<std::size_t>(sy) * static_cast<std::size_t>(source.width) +
-                         static_cast<std::size_t>(sx)) * 3u + static_cast<std::size_t>(channel);
-                    return source.pixels[index];
-                };
-
-                const std::size_t destinationIndex =
-                    (static_cast<std::size_t>(y) * static_cast<std::size_t>(next.width) +
-                     static_cast<std::size_t>(x)) * 3u;
-                for (int channel = 0; channel < 3; ++channel)
-                {
-                    const std::uint32_t sum = texel(sx0, sy0, channel) + texel(sx1, sy0, channel) +
-                                              texel(sx0, sy1, channel) + texel(sx1, sy1, channel);
-                    // +2 做四舍五入，避免整体偏暗。
-                    next.pixels[destinationIndex + static_cast<std::size_t>(channel)] =
-                        static_cast<std::uint8_t>((sum + 2u) / 4u);
+                    const int sx0 = std::min(x * 2, source.width - 1);
+                    const int sx1 = std::min(x * 2 + 1, source.width - 1);
+                    const int sy0 = std::min(y * 2, source.height - 1);
+                    const int sy1 = std::min(y * 2 + 1, source.height - 1);
+                    next.linearPixels[index] =
+                        (FetchLinear(source, sourceIndex(sx0, sy0)) + FetchLinear(source, sourceIndex(sx1, sy0)) +
+                         FetchLinear(source, sourceIndex(sx0, sy1)) + FetchLinear(source, sourceIndex(sx1, sy1))) * 0.25f;
                 }
-                next.linearPixels[destinationIndex / 3] =
-                    (FetchLinear(source, sx0, sy0) + FetchLinear(source, sx1, sy0) +
-                     FetchLinear(source, sx0, sy1) + FetchLinear(source, sx1, sy1)) * 0.25f;
+                if (hasAlpha)
+                {
+                    // 用源纹素的覆盖面积加权，奇数尺寸也能保留最外列/行的 alpha。
+                    const double left = static_cast<double>(x) * source.width / next.width;
+                    const double right = static_cast<double>(x + 1) * source.width / next.width;
+                    const double top = static_cast<double>(y) * source.height / next.height;
+                    const double bottom = static_cast<double>(y + 1) * source.height / next.height;
+                    float sum = 0.0f;
+                    for (int sy = static_cast<int>(top); sy < std::ceil(bottom); ++sy)
+                    {
+                        const double weightY = std::min(bottom, sy + 1.0) - std::max(top, double(sy));
+                        for (int sx = static_cast<int>(left); sx < std::ceil(right); ++sx)
+                        {
+                            const double weightX = std::min(right, sx + 1.0) - std::max(left, double(sx));
+                            sum += source.alpha[sourceIndex(sx, sy)] * static_cast<float>(weightX * weightY);
+                        }
+                    }
+                    next.alpha[index] = sum / static_cast<float>((right - left) * (bottom - top));
+                }
             }
         }
         mipLevels.push_back(std::move(next));

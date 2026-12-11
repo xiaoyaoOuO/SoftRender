@@ -22,11 +22,21 @@ void Material::SetMetallic(float metallic)
     Metallic = std::isnan(metallic) ? 1.0f : std::clamp(metallic, 0.0f, 1.0f);
 }
 
+void Material::SetOpacity(float value)
+{
+    opacity = std::isnan(value) ? 1.0f : std::clamp(value, 0.0f, 1.0f);
+}
+
+void Material::SetAlphaCutoff(float value)
+{
+    alphaCutoff = std::isnan(value) ? 0.5f : std::clamp(value, 0.0f, 1.0f);
+}
+
 void Material::SetDiffuseTexture(std::shared_ptr<Texture2D> texture)
 {
     // 加载失败的贴图不应该留在材质里：IsValid() 为 false 时按“无贴图”处理，
     // 避免采样阶段每帧拿到洋红占位色。
-    if (texture != nullptr && !texture->IsValid())
+    if (texture != nullptr && !texture->HasColor())
     {
         texture.reset();
     }
@@ -35,7 +45,27 @@ void Material::SetDiffuseTexture(std::shared_ptr<Texture2D> texture)
 
 bool Material::HasDiffuseTexture() const
 {
-    return diffuseTexture != nullptr && diffuseTexture->IsValid();
+    return diffuseTexture != nullptr && diffuseTexture->HasColor();
+}
+
+void Material::SetOpacityTexture(std::shared_ptr<Texture2D> texture)
+{
+    opacityTexture = texture && texture->HasAlpha() ? std::move(texture) : nullptr;
+}
+
+const Texture2D* Material::GetAlphaTexture() const
+{
+    if (opacityTexture && opacityTexture->HasAlpha())
+    {
+        return opacityTexture.get();
+    }
+    return diffuseTexture && diffuseTexture->HasAlpha() ? diffuseTexture.get() : nullptr;
+}
+
+float Material::ComputeAlpha(const glm::vec2& uv, float lod) const
+{
+    const Texture2D* texture = GetAlphaTexture();
+    return std::clamp(opacity * (texture ? texture->SampleAlpha(uv, lod) : 1.0f), 0.0f, 1.0f);
 }
 
 glm::vec3 Material::ComputeAlbedo(const glm::vec2& uv, float uvLod) const

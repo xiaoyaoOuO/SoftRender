@@ -240,7 +240,8 @@ bool ResolveIndex(std::int32_t index, std::size_t count, std::size_t& resolved)
 // 语义与修复前一致：后定义整体覆盖前一个定义。
 void LoadMaterialLibrary(const fs::path& mtlPath,
                          std::unordered_map<std::string, std::size_t>& materialIndex,
-                         std::vector<std::shared_ptr<Material>>& materials)
+                         std::vector<std::shared_ptr<Material>>& materials,
+                         std::vector<fs::path>& materialLibraries)
 {
     std::ifstream file(mtlPath, std::ios::binary);
     if (!file)
@@ -254,6 +255,7 @@ void LoadMaterialLibrary(const fs::path& mtlPath,
     }
 
     std::int64_t currentMaterial = -1;
+    bool hasDissolve = false;
     ForEachLine(text, [&](std::string_view rawLine)
     {
         const std::string_view line = Trim(rawLine);
@@ -281,7 +283,10 @@ void LoadMaterialLibrary(const fs::path& mtlPath,
                 materials.back()->SetName(name);
                 materialIndex.emplace(name, materials.size() - 1);
                 currentMaterial = static_cast<std::int64_t>(materials.size() - 1);
+                materialLibraries.emplace_back();
             }
+            materialLibraries[currentMaterial] = mtlPath;
+            hasDissolve = false;
             return;
         }
 
@@ -345,6 +350,28 @@ void LoadMaterialLibrary(const fs::path& mtlPath,
             // 这里只记录声明的路径（通常相对 .mtl/.obj 所在目录）；
             // 解析完成后由 ObjLoader::Load 统一解析、解码并按需去重。
             material->SetDiffuseTexturePath(std::string(Trim(line.substr(6))));
+        }
+        else if (HasKeyword(line, "map_d"))
+        {
+            const std::string_view path = line.substr(5);
+            material->SetOpacityTexturePath(std::string(Trim(path.substr(0, path.find('#')))));
+        }
+        else if (HasKeyword(line, "d") || (!hasDissolve && HasKeyword(line, "Tr")))
+        {
+            const bool isDissolve = line.front() == 'd';
+            const std::string_view values = line.substr(isDissolve ? 1 : 2);
+            float value = 1.0f;
+            std::size_t cursor = 0;
+            if (ParseNextFloat(values, cursor, value) && std::isfinite(value))
+            {
+                const auto tail = Trim(values.substr(cursor));
+                if (tail.empty() || tail.front() == '#')
+                {
+                    hasDissolve = isDissolve;
+                    material->SetOpacity(isDissolve ? value : 1.0f - value);
+                    material->SetAlphaMode(material->GetOpacity() < 1.0f ? AlphaMode::Blend : AlphaMode::Opaque);
+                }
+            }
         }
     });
 }
@@ -466,6 +493,7 @@ bool ObjLoader::Load(const fs::path& path, ObjMesh& outMesh, std::string* error)
     });
 
     std::vector<std::shared_ptr<Material>> materials;
+    std::vector<fs::path> materialLibraryPaths;
     std::unordered_map<std::string, std::size_t> materialIndex;
     for (const std::string& library : materialLibraries)
     {
@@ -478,7 +506,7 @@ bool ObjLoader::Load(const fs::path& path, ObjMesh& outMesh, std::string* error)
             std::cerr << "ObjLoader: warning: material library '" << library
                       << "' not found, materials fall back to default white\n";
         }
-        LoadMaterialLibrary(libraryPath, materialIndex, materials);
+        LoadMaterialLibrary(libraryPath, materialIndex, materials, materialLibraryPaths);
     }
 
     std::vector<glm::vec4> positions;
@@ -691,8 +719,7 @@ bool ObjLoader::Load(const fs::path& path, ObjMesh& outMesh, std::string* error)
 
     mesh.materials = std::move(materials);
 
-    // 贴图按材质绑定：只加载“被三角形真正引用到”且声明了 map_Kd 的材质，
-    // 未引用材质的贴图不占内存；同一路径只解码一次，多个材质共享同一张 Texture2D。
+    // 只绑定被面引用的贴图。同一路径按颜色、线性遮罩用途分别去重。
     std::unordered_set<std::uint32_t> usedMaterialIndices;
     usedMaterialIndices.reserve(mesh.materials.size());
     for (const std::uint32_t usedIndex : mesh.triangleMaterialIndices)
@@ -704,44 +731,66 @@ bool ObjLoader::Load(const fs::path& path, ObjMesh& outMesh, std::string* error)
     }
 
     std::unordered_map<fs::path, std::shared_ptr<Texture2D>> textureCache;
+    std::unordered_map<fs::path, std::shared_ptr<Texture2D>> opacityCache;
     std::size_t texturedMaterialCount = 0;
-    for (const std::uint32_t usedIndex : usedMaterialIndices)
+    const auto loadTexture = [&](const std::string& declaredPath, std::uint32_t usedIndex,
+                                 Texture2D::Usage usage) -> std::shared_ptr<Texture2D>
     {
-        if (usedIndex >= mesh.materials.size())
-        {
-            continue; // 防御：下标来自上面的三角形数据，正常不会越界。
-        }
-        Material* material = mesh.materials[usedIndex].get();
-        const std::string& declaredPath = material->GetDiffuseTexturePath();
         if (declaredPath.empty())
         {
-            continue; // 没有 map_Kd：继续走 Kd 顶点色路径（例如 202 贴片的材质）。
+            return nullptr;
         }
-
-        const fs::path texturePath = ResolveTexturePath(objPath, declaredPath);
+        const bool isOpacity = usage == Texture2D::Usage::Opacity;
+        fs::path texturePath;
+        if (isOpacity && usedIndex < materialLibraryPaths.size())
+        {
+            std::error_code pathError;
+            const fs::path candidate = materialLibraryPaths[usedIndex].parent_path() / fs::path(declaredPath);
+            if (fs::is_regular_file(candidate, pathError))
+            {
+                texturePath = candidate.lexically_normal();
+            }
+        }
+        if (texturePath.empty())
+        {
+            texturePath = ResolveTexturePath(objPath, declaredPath);
+        }
         if (texturePath.empty())
         {
             // 贴图缺失不是致命错误：只告警，模型仍以顶点色渲染。
             std::cerr << "ObjLoader: warning: cannot resolve texture '" << declaredPath
                       << "' for material[" << usedIndex << "]\n";
-            continue;
+            return nullptr;
         }
 
-        std::shared_ptr<Texture2D>& cached = textureCache[texturePath];
-        if (!cached)
+        auto& cache = isOpacity ? opacityCache : textureCache;
+        auto [entry, inserted] = cache.try_emplace(texturePath);
+        if (inserted)
         {
-            cached = std::make_shared<Texture2D>();
+            auto texture = std::make_shared<Texture2D>();
             std::string textureError;
-            if (!cached->LoadFromFile(texturePath, &textureError))
+            if (texture->LoadFromFile(texturePath, &textureError, usage))
+            {
+                entry->second = std::move(texture);
+            }
+            else
             {
                 std::cerr << "ObjLoader: warning: failed to load texture '" << PathText(texturePath)
                           << "' for material[" << usedIndex << "]: " << textureError << "\n";
-                cached.reset();
-                continue;
             }
         }
-        material->SetDiffuseTexture(cached);
-        ++texturedMaterialCount;
+        return entry->second;
+    };
+    for (const std::uint32_t usedIndex : usedMaterialIndices)
+    {
+        Material& material = *mesh.materials[usedIndex];
+        material.SetDiffuseTexture(loadTexture(material.GetDiffuseTexturePath(), usedIndex, Texture2D::Usage::Color));
+        texturedMaterialCount += material.HasDiffuseTexture();
+        material.SetOpacityTexture(loadTexture(material.GetOpacityTexturePath(), usedIndex, Texture2D::Usage::Opacity));
+        if (material.GetOpacityTexture())
+        {
+            material.SetAlphaMode(AlphaMode::Blend);
+        }
     }
 
     if (texturedMaterialCount > 0)

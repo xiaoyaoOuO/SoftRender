@@ -398,12 +398,13 @@ const std::vector<glm::u8vec4>& World::RenderFrame()
     const Environment* ibl = environment && environment->HasIbl() ? environment.get() : nullptr;
     shaderPass.Shade(rasterizer, lights, camera.GetPosition(), lightConfig, workers, ibl);
 
+    // 抗锯齿
     if (useTaa)
     {
         previousViewProjection = projection * view;
         return temporalAA.Resolve({shaderPass.GetColorBuffer(), rasterizer.GetDepthBuffer(),
                                    rasterizer.GetSurfaceBuffer(), shaderPass.GetShadowChanges(),
-                                   currentToPreviousClip}, workers);
+                                   currentToPreviousClip, shaderPass.GetBlendCoverage()}, workers);
     }
     if (antiAliasing == AntiAliasingMode::Fxaa)
     {
@@ -450,7 +451,16 @@ void World::PrepareTriangles(const glm::mat4& viewProjection)
         object->GetWorldTriangles(objectTriangles, &workers);
         if (object->CastsShadow())
         {
-            shadowCasterTriangles.insert(shadowCasterTriangles.end(), objectTriangles.begin(), objectTriangles.end());
+            for (std::size_t i = 0; i < objectTriangles.size(); ++i)
+            {
+                const Material* material = object->GetTriangleMaterial(i);
+                const AlphaMode mode = material ? material->GetAlphaMode() : AlphaMode::Opaque;
+                if (mode != AlphaMode::Blend &&
+                    (mode != AlphaMode::Mask || material->GetOpacity() >= material->GetAlphaCutoff()))
+                {
+                    shadowCasterTriangles.push_back({objectTriangles[i], mode == AlphaMode::Mask ? material : nullptr});
+                }
+            }
         }
 
         const std::size_t batchCount = (objectTriangles.size() + TrianglesPerBatch - 1) / TrianglesPerBatch;

@@ -142,7 +142,7 @@ private:
 private:
     std::vector<std::array<Vertex, 3>> objectTriangles;
     // 只包含阴影投射者的三角形（地面这类纯接收者不参与深度通道）。
-    std::vector<std::array<Vertex, 3>> shadowCasterTriangles;
+    std::vector<ShadowCasterTriangle> shadowCasterTriangles;
     // 完全位于视锥内的三角形（已做透视除法），交给主光栅化器。
     std::vector<std::array<VertexOut, 3>> ndcTriangles;
     std::vector<std::vector<std::array<VertexOut, 3>>> clippedBatches;

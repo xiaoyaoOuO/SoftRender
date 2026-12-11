@@ -17,6 +17,7 @@ struct TemporalFrame
     std::span<const std::uint8_t> shadowChanges; // 同一接收点的可见度变化，阴影贴图未改变时为空。
     // 下标为 surfaceId - 1。将当前抖动 NDC（w=1）变换到上一帧无抖动裁剪空间。
     std::span<const glm::mat4> currentToPreviousClip;
+    std::span<const std::uint8_t> blendCoverage;
 };
 
 class TemporalAA
@@ -45,7 +46,8 @@ private:
         std::uint32_t surface = 0; // 与 depth 对应的物体标记。
         std::int16_t lumaDelta = 0; // 输入亮度最近一次显著变化，单位为 8 位亮度级。
         std::uint8_t inputLuma = 0;
-        std::uint8_t flicker = 0;   // 亮暗交替时上升，平稳时衰减。
+        std::uint8_t flicker : 4 = 0; // 亮暗交替时上升，平稳时衰减。
+        std::uint8_t blendAffected : 1 = 0; // 空间重建邻域内存在有效的 Blend 片元。
     };
 
     // 在上一帧像素坐标处执行双线性采样，仅接受物体标记匹配的样本。

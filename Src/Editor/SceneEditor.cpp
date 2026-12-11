@@ -138,6 +138,33 @@ bool DrawMaterialParameters(Material& material)
     editColor("Emissive (Ke)", material.GetEmissive(), &Material::SetEmissive);
 
     constexpr ImGuiSliderFlags clamp = ImGuiSliderFlags_AlwaysClamp;
+    int alphaMode = static_cast<int>(material.GetAlphaMode());
+    Label("Alpha Mode");
+    if (ImGui::Combo("##alpha-mode", &alphaMode, "Opaque\0Mask\0Blend\0"))
+    {
+        material.SetAlphaMode(static_cast<AlphaMode>(alphaMode));
+        changed = true;
+    }
+    if (material.GetAlphaMode() != AlphaMode::Opaque)
+    {
+        float opacity = material.GetOpacity();
+        Label("Opacity");
+        if (ImGui::SliderFloat("##opacity", &opacity, 0.0f, 1.0f, "%.3f", clamp))
+        {
+            material.SetOpacity(opacity);
+            changed = true;
+        }
+    }
+    if (material.GetAlphaMode() == AlphaMode::Mask)
+    {
+        float cutoff = material.GetAlphaCutoff();
+        Label("Alpha Cutoff");
+        if (ImGui::SliderFloat("##alpha-cutoff", &cutoff, 0.0f, 1.0f, "%.3f", clamp))
+        {
+            material.SetAlphaCutoff(cutoff);
+            changed = true;
+        }
+    }
     float shininess = material.GetShininess();
     Label("Shininess (Ns)");
     if (ImGui::DragFloat("##shininess", &shininess, 1.0f, 0.0f, FLT_MAX, "%.1f", clamp) &&
@@ -288,6 +315,7 @@ void SceneEditor::SelectObject(const std::shared_ptr<Object>& object)
     selection = object;
     materialIndex = 0;
     texturePath.fill('\0');
+    opacityTexturePath.fill('\0');
     selectedMaterials.clear();
     if (const auto* model = dynamic_cast<const Model*>(object.get()))
     {
@@ -463,6 +491,7 @@ void SceneEditor::DrawInspector(World& world)
                 {
                     materialIndex = index;
                     texturePath.fill('\0');
+                    opacityTexturePath.fill('\0');
                 }
             }
             ImGui::EndCombo();
@@ -470,8 +499,9 @@ void SceneEditor::DrawInspector(World& world)
         Material& material = *selectedMaterials[materialIndex];
         ImGui::PushID(&material);
         const bool parametersChanged = DrawMaterialParameters(material);
-        const bool textureChanged = DrawTexture(material);
-        if (parametersChanged || textureChanged)
+        const bool diffuseChanged = DrawTexture(material, false);
+        const bool opacityChanged = material.GetAlphaMode() != AlphaMode::Opaque && DrawTexture(material, true);
+        if (parametersChanged || diffuseChanged || opacityChanged)
         {
             world.InvalidateTemporalHistory();
         }
@@ -480,15 +510,34 @@ void SceneEditor::DrawInspector(World& world)
     ImGui::PopID();
 }
 
-bool SceneEditor::DrawTexture(Material& material)
+bool SceneEditor::DrawTexture(Material& material, bool opacityMap)
 {
     bool changed = false;
-    ImGui::SeparatorText("Diffuse Texture");
-    if (material.HasDiffuseTexture())
+    const char* label = opacityMap ? "Opacity Map" : "Diffuse Texture";
+    const Texture2D* bound = opacityMap ? material.GetOpacityTexture() : material.GetDiffuseTexture();
+    auto& pathInput = opacityMap ? opacityTexturePath : texturePath;
+    const auto bind = [&](std::shared_ptr<Texture2D> texture, const char* path) {
+        if (opacityMap)
+        {
+            material.SetOpacityTexture(std::move(texture));
+            material.SetOpacityTexturePath(path);
+        }
+        else
+        {
+            material.SetDiffuseTexture(std::move(texture));
+            material.SetDiffuseTexturePath(path);
+        }
+    };
+    ImGui::PushID(label);
+    ImGui::SeparatorText(label);
+    if (bound)
     {
-        const Texture2D& texture = *material.GetDiffuseTexture();
-        ImGui::TextWrapped("%s", PathText(texture.GetSourcePath().filename()).c_str());
-        ImGui::TextDisabled("%d x %d", texture.GetWidth(), texture.GetHeight());
+        ImGui::TextWrapped("%s", PathText(bound->GetSourcePath().filename()).c_str());
+        ImGui::TextDisabled("%d x %d", bound->GetWidth(), bound->GetHeight());
+    }
+    else if (opacityMap && material.GetAlphaTexture())
+    {
+        ImGui::TextDisabled("Using diffuse texture alpha.");
     }
     else
     {
@@ -496,41 +545,41 @@ bool SceneEditor::DrawTexture(Material& material)
     }
 
     ImGui::SetNextItemWidth(-FLT_MIN);
-    const bool submit = ImGui::InputTextWithHint("##texture-path", "Image path", texturePath.data(),
-                                                texturePath.size(), ImGuiInputTextFlags_EnterReturnsTrue);
-    ImGui::BeginDisabled(texturePath.front() == '\0');
+    const bool submit = ImGui::InputTextWithHint("##texture-path", "Image path", pathInput.data(),
+                                                pathInput.size(), ImGuiInputTextFlags_EnterReturnsTrue);
+    ImGui::BeginDisabled(pathInput.front() == '\0');
     const bool load = ImGui::Button("Load Texture");
     ImGui::EndDisabled();
     ImGui::SameLine();
-    ImGui::BeginDisabled(!material.HasDiffuseTexture());
+    ImGui::BeginDisabled(!bound);
     if (ImGui::Button("Clear"))
     {
-        material.SetDiffuseTexture(nullptr);
-        material.SetDiffuseTexturePath("");
-        SetStatus("Diffuse texture cleared.");
+        bind(nullptr, "");
+        SetStatus(std::string(label) + " cleared.");
         changed = true;
     }
     ImGui::EndDisabled();
 
-    if ((submit || load) && texturePath.front() != '\0')
+    if ((submit || load) && pathInput.front() != '\0')
     {
-        const std::string_view utf8(texturePath.data());
+        const std::string_view utf8(pathInput.data());
         const std::filesystem::path path(std::u8string(utf8.begin(), utf8.end()));
         const auto resolved = ObjLoader::ResolveAssetPath(path);
         auto texture = std::make_shared<Texture2D>();
         std::string error;
-        if (!resolved.empty() && texture->LoadFromFile(resolved, &error))
+        const auto usage = opacityMap ? Texture2D::Usage::Opacity : Texture2D::Usage::Color;
+        if (!resolved.empty() && texture->LoadFromFile(resolved, &error, usage))
         {
-            material.SetDiffuseTexture(std::move(texture));
-            material.SetDiffuseTexturePath(texturePath.data());
-            SetStatus("Diffuse texture loaded.");
+            bind(std::move(texture), pathInput.data());
+            SetStatus(std::string(label) + " loaded.");
             changed = true;
         }
         else
         {
-            SetStatus("Could not load diffuse texture.", error.empty() ? texturePath.data() : error);
+            SetStatus(std::string("Could not load ") + label + ".", error.empty() ? pathInput.data() : error);
         }
     }
+    ImGui::PopID();
     return changed;
 }
 

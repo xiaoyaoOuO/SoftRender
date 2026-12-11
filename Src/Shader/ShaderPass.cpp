@@ -11,7 +11,7 @@
 #include <glm/ext/matrix_transform.hpp>
 
 #include "Material/Material.h"
-#include "Rasterizer/Rasterizer.h"
+#include "Texture/Texture.h"
 #include "Utility/PthreadPool.h"
 #include "Utility/RenderCommon.h"
 
@@ -19,7 +19,7 @@
 namespace Shadow = RenderCommon::Shadow;
 
 void ShaderPass::GenerateShadowMaps(const std::vector<Light> &lights,
-                                    const std::vector<std::array<Vertex, 3>> &casterTriangles,
+                                    const std::vector<ShadowCasterTriangle> &casterTriangles,
                                     bool comparePrevious)
 {
     // 两组贴图交替写入，上一帧的深度和光源坐标仍可用于查询。
@@ -41,6 +41,14 @@ void ShaderPass::GenerateShadowMaps(const std::vector<Light> &lights,
             existingShadowMap.valid = false;
         }
     }
+    const auto recordChanges = [&] {
+        for (std::size_t i = 0; i < std::min(shadowMapChanged.size(), previousShadowMaps.size()); ++i)
+        {
+            const ShadowMap& current = shadowMaps[i];
+            const ShadowMap& previous = previousShadowMaps[i];
+            shadowMapChanged[i] = (current.valid || previous.valid) && current != previous;
+        }
+    };
 
     // 采样核只由常量决定，整个生命周期只建一次。
     if (!shadowKernelReady)
@@ -72,6 +80,7 @@ void ShaderPass::GenerateShadowMaps(const std::vector<Light> &lights,
     // 没有投射体就不需要阴影贴图（阴影贴图保持无效 = 所有片元全受光）。
     if (casterTriangles.empty())
     {
+        recordChanges();
         return;
     }
 
@@ -83,9 +92,9 @@ void ShaderPass::GenerateShadowMaps(const std::vector<Light> &lights,
     glm::vec3 boundsMax(std::numeric_limits<float>::lowest());
     glm::dvec2 horizontalSum(0.0, 0.0);
     std::size_t vertexCount = 0;
-    for (const std::array<Vertex, 3>& triangle : casterTriangles)
+    for (const ShadowCasterTriangle& triangle : casterTriangles)
     {
-        for (const Vertex& vertex : triangle)
+        for (const Vertex& vertex : triangle.vertices)
         {
             const glm::vec3 position(vertex.getPosition());
             boundsMin = glm::min(boundsMin, position);
@@ -102,9 +111,9 @@ void ShaderPass::GenerateShadowMaps(const std::vector<Light> &lights,
 
     // 2) 水平半径：所有顶点到「质心竖直轴」的最大水平距离（旋转不变量）。
     float horizontalRadiusSquared = 0.0f;
-    for (const std::array<Vertex, 3>& triangle : casterTriangles)
+    for (const ShadowCasterTriangle& triangle : casterTriangles)
     {
-        for (const Vertex& vertex : triangle)
+        for (const Vertex& vertex : triangle.vertices)
         {
             const glm::vec3 position(vertex.getPosition());
             const float offsetX = position.x - centroidX;
@@ -116,6 +125,7 @@ void ShaderPass::GenerateShadowMaps(const std::vector<Light> &lights,
     const float horizontalRadius = std::sqrt(horizontalRadiusSquared);
     if (horizontalRadius <= 1e-6f && halfHeight <= 1e-6f)
     {
+        recordChanges();
         return; // 退化成单点，投不出有面积的阴影。
     }
     const glm::vec3 fitCenter(centroidX, centerY, centroidZ);
@@ -224,15 +234,10 @@ void ShaderPass::GenerateShadowMaps(const std::vector<Light> &lights,
         RasterizeShadowMap(casterTriangles, shadowMap);
     }
 
-    for (std::size_t index = 0; index < std::min(shadowMapChanged.size(), previousShadowMaps.size()); ++index)
-    {
-        const ShadowMap& current = shadowMaps[index];
-        const ShadowMap& previous = previousShadowMaps[index];
-        shadowMapChanged[index] = (current.valid || previous.valid) && current != previous;
-    }
+    recordChanges();
 }
 
-void ShaderPass::RasterizeShadowMap(const std::vector<std::array<Vertex, 3>> &triangles, ShadowMap &shadowMap) const
+void ShaderPass::RasterizeShadowMap(const std::vector<ShadowCasterTriangle> &triangles, ShadowMap &shadowMap) const
 {
     const int size = shadowMap.size;
     if (size <= 0 || shadowMap.depth.empty())
@@ -249,11 +254,12 @@ void ShaderPass::RasterizeShadowMap(const std::vector<std::array<Vertex, 3>> &tr
     const float depthOffset = shadowMap.depthQuantOffset;
     const int maxQuantized = static_cast<int>(Shadow::SHADOW_EMPTY_DEPTH) - 1;
 
-    for (const std::array<Vertex, 3>& triangle : triangles)
+    for (const ShadowCasterTriangle& caster : triangles)
     {
+        const auto& triangle = caster.vertices;
         // 顶点的贴图坐标（纹素单位）+ 沿光线方向的世界深度。正交投影下两者都是世界坐标的
         // 仿射函数，所以三角形内部可以直接线性插值。
-        glm::vec2 positions[3];
+        std::array<glm::vec2, 3> positions;
         float depths[3];
         for (int i = 0; i < 3; ++i)
         {
@@ -289,6 +295,50 @@ void ShaderPass::RasterizeShadowMap(const std::vector<std::array<Vertex, 3>> &tr
         const float depthDelta2 = depths[2] - depths[0];
         const float depthGradX = (depthDelta1 * edgeY2 - depthDelta2 * edgeY1) * inverseArea;
         const float depthGradY = (edgeX1 * depthDelta2 - edgeX2 * depthDelta1) * inverseArea;
+
+        const Material* mask = caster.maskMaterial;
+        const Texture2D* alphaTexture = mask ? mask->GetAlphaTexture() : nullptr;
+        std::array<RasterizerUtils::TopLeftEdge, 3> edges;
+        glm::vec2 uvDx(0.0f), uvDy(0.0f);
+        float alphaLod = 0.0f;
+        if (mask)
+        {
+            if (mask->GetOpacity() < mask->GetAlphaCutoff())
+            {
+                continue;
+            }
+            edges = RasterizerUtils::TopLeftEdges(positions, area);
+            if (alphaTexture)
+            {
+                // 正交光源投影下 UV 梯度在三角形内保持恒定，单位为每个阴影纹素。
+                const glm::vec2 uvDelta1 = triangle[1].getUv() - triangle[0].getUv();
+                const glm::vec2 uvDelta2 = triangle[2].getUv() - triangle[0].getUv();
+                uvDx = (uvDelta1 * edgeY2 - uvDelta2 * edgeY1) * inverseArea;
+                uvDy = (uvDelta2 * edgeX1 - uvDelta1 * edgeX2) * inverseArea;
+                alphaLod = alphaTexture->ComputeLod(uvDx, uvDy);
+            }
+        }
+
+        const auto covers = [&](int x, int y) {
+            if (!mask)
+            {
+                return true;
+            }
+            for (const auto& edge : edges)
+            {
+                if (!edge.Contains(edge.Evaluate(x + 0.5, y + 0.5)))
+                {
+                    return false;
+                }
+            }
+            if (!alphaTexture)
+            {
+                return true;
+            }
+            const glm::vec2 offset = glm::vec2(x + 0.5f, y + 0.5f) - positions[0];
+            const glm::vec2 uv = triangle[0].getUv() + uvDx * offset.x + uvDy * offset.y;
+            return mask->ComputeAlpha(uv, alphaLod) >= mask->GetAlphaCutoff();
+        };
 
         // 顶点按贴图 y 轴排序：A 最上、C 最下。这样三角形在每一行上的截面（与扫描线的交集）
         // 恰好夹在两条「活跃边」之间：上段是 A->B 与 A->C，下段是 B->C 与 A->C。
@@ -349,7 +399,7 @@ void ShaderPass::RasterizeShadowMap(const std::vector<std::array<Vertex, 3>> &tr
                     {
                         int quantized = static_cast<int>(pixelDepth * depthScale + depthOffset + 0.5f);
                         quantized = std::clamp(quantized, 0, maxQuantized);
-                        if (quantized < static_cast<int>(row[x]))
+                        if (quantized < static_cast<int>(row[x]) && covers(x, y))
                         {
                             row[x] = static_cast<std::uint16_t>(quantized);
                         }
@@ -469,131 +519,213 @@ void ShaderPass::Shade(const Rasterizer& rasterizer, const std::vector<Light>& l
     const glm::vec3& cameraPosition, const WorldLightConfig& lightConfig, PthreadPool& workers,
     const Environment* environment)
 {
+    const bool hasBlend = rasterizer.HasBlendTriangles();
+    blendCoverage.assign(hasBlend ? colorBuffer.size() : 0, 0);
+    blendBandBounds.assign(hasBlend ? rasterizer.GetFragmentBandCount() : 0,
+                           glm::ivec4(rasterizer.GetWidth(), -1, rasterizer.GetHeight(), -1));
+    if (hasBlend)
+    {
+        blendScratch.resize(std::max(std::size_t(1), workers.GetWorkerCount()));
+    }
     // 调用方只在至少一个 IBL 分量可用时传入环境。
     if (environment)
     {
         workers.Run(rasterizer.GetFragmentBandCount(), [&](std::size_t band) {
-            ShadeFragments<true>(rasterizer.GetFragments(band), lights, cameraPosition, lightConfig,
-                                  environment);
+            ShadeBand<true>(rasterizer, band, lights, cameraPosition, lightConfig, environment, workers);
         });
     }
     else
     {
         workers.Run(rasterizer.GetFragmentBandCount(), [&](std::size_t band) {
-            ShadeFragments<false>(rasterizer.GetFragments(band), lights, cameraPosition, lightConfig,
-                                  environment);
+            ShadeBand<false>(rasterizer, band, lights, cameraPosition, lightConfig, environment, workers);
         });
     }
 }
 
 template<bool UseIbl>
-void ShaderPass::ShadeFragments(const std::vector<std::pair<std::size_t, Fragment>>& fragments,
+void ShaderPass::ShadeBand(const Rasterizer& rasterizer, std::size_t band,
     const std::vector<Light>& lights, const glm::vec3& cameraPosition,
-    const WorldLightConfig& lightConfig, const Environment* environment)
+    const WorldLightConfig& lightConfig, const Environment* environment, const PthreadPool& workers)
 {
-    const glm::vec3 environmentTerm = environment ?  environment->EnvironmentColor.getLinearColor() * environment->EnvironmentIntensity : glm::vec3(0.0f);
+    const glm::vec3 environmentTerm = environment ?
+        environment->EnvironmentColor.getLinearColor() * environment->EnvironmentIntensity : glm::vec3(0.0f);
     const bool trackShadowChanges = !shadowChanges.empty();
-    for (const std::pair<std::size_t, Fragment>& fragmentPair : fragments)
+    const auto shadeOpaque = [&](const auto& fragment) {
+        return ShadeFragment<UseIbl>(fragment.second, lights, cameraPosition, lightConfig, environment,
+            environmentTerm, trackShadowChanges ? &shadowChanges[fragment.first] : nullptr);
+    };
+    const auto& opaqueFragments = rasterizer.GetFragments(band);
+    auto opaque = opaqueFragments.begin();
+    if (rasterizer.BandHasBlendTriangles(band))
     {
-        const std::size_t index = fragmentPair.first;
-        const Fragment& fragment = fragmentPair.second;
-
-        const Material* material = fragment.getMaterial();
-        const glm::vec3 position = glm::vec3(fragment.getWorldPosition());
-
-        const auto [albedo, ambientColor, specularColor, emissive] = material
-            ? material->ComputeColors(fragment.getUv(), fragment.getUvLod())
-            : MaterialColors{fragment.getColor().getLinearColor(), glm::vec3(0.0f),
-                             glm::vec3(1.0f), glm::vec3(0.0f)};
-        const float metallic    = material ? material->GetMetallic() : 0.0f;
-        const glm::vec3 normal  = glm::normalize(fragment.getWorldNormal());
-        const glm::vec3 viewDir = glm::normalize(cameraPosition - position);
-
-        // 环境光只加一次（不放在光源循环里）。
-        glm::vec3 diffuseTerm(0.0f);
-        glm::vec3 specularTerm(0.0f);
-        float directLightWeight = 0.0f;
-        float changedLightWeight = 0.0f;
-        for (std::size_t lightIndex = 0; lightIndex < lights.size(); ++lightIndex)
+        // 同一个带独占其像素，下一带可以复用当前线程的收集空间。
+        auto& [heads, hits, sorted] = blendScratch[workers.GetCurrentWorkerIndex()];
+        rasterizer.CollectBlendHits(band, heads, hits);
+        const int width = rasterizer.GetWidth();
+        const std::size_t firstPixel = band * RenderCommon::Rasterizer::RowsPerBand * width;
+        glm::ivec4& bounds = blendBandBounds[band];
+        const std::size_t pixelCount = hits.empty() ? 0 : heads.size();
+        for (std::size_t pixel = 0; pixel < pixelCount; ++pixel)
         {
-            const Light& light = lights[lightIndex];
-            const glm::vec3& lightColor = light.getColor().getLinearColor();
-
-            // 表面 -> 光源的方向，以及光源到达表面的强度（平行光没有距离衰减）。
-            glm::vec3 lightDir(0.0f);
-            float attenuation = 0.0f;
-            if (light.getType() == LightType::Directional)
+            if (heads[pixel] == Rasterizer::NO_BLEND_HIT)
             {
-                lightDir = -light.getDirection();
-                attenuation = light.getIntensity();
+                continue;
+            }
+            const std::size_t index = firstPixel + pixel;
+            const int x = static_cast<int>(pixel % width);
+            const int y = static_cast<int>(index / width);
+            // 先确保所有不透明片元都已经合成到 colorBuffer 里，避免后续 blend 时覆盖它们。
+            while (opaque != opaqueFragments.end() && opaque->first < index)
+            {
+                colorBuffer[opaque->first] = Srgb::EncodePixel(shadeOpaque(*opaque));
+                ++opaque;
+            }
+            glm::vec3 color;
+            if (opaque != opaqueFragments.end() && opaque->first == index)
+            {
+                color = shadeOpaque(*opaque);
+                ++opaque;
             }
             else
             {
-                // 点光源 / 聚光灯：按位置差计算方向，并做 1/d 衰减
-                // （聚光灯的锥形限制尚未实现，暂时按点光源处理）。
-                const glm::vec3 toLight = glm::vec3(light.GetPosition()) - position;
-                const float distance = std::max(glm::length(toLight), 1e-4f);
-                lightDir = toLight / distance;
-                attenuation = light.getIntensity() / distance;
+                const glm::u8vec4 background = colorBuffer[index];
+                color = {Srgb::Decode(background.r), Srgb::Decode(background.g), Srgb::Decode(background.b)};
             }
 
-            const float nDotL = std::max(glm::dot(normal, lightDir), 0.0f);
-            if (nDotL <= 0.0f)
+            sorted.clear();
+            for (std::uint32_t hit = heads[pixel]; hit != Rasterizer::NO_BLEND_HIT; hit = hits[hit].next)
             {
-                continue; // 背光面既不产生漫反射也不产生镜面高光。
+                sorted.push_back(hit);
             }
-
-            // 阴影：目前只支持平行光（点光需要 cube shadow map）。
-            float visibility = 1.0f;
-            if (lightIndex < shadowMaps.size() && shadowMaps[lightIndex].valid)
+            std::sort(sorted.begin(), sorted.end(), [&](std::uint32_t left, std::uint32_t right) {
+                const auto& a = hits[left];
+                const auto& b = hits[right];
+                // 远层先合成；等深时先提交的三角形最后合成，位于最前方。
+                return a.depth == b.depth ? a.triangle > b.triangle : a.depth > b.depth;
+            });
+            for (const std::uint32_t hitIndex : sorted)
             {
-                // nDotL 已经算过，直接传进去省一次 dot。
-                visibility = ComputeShadowFactor(shadowMaps[lightIndex], position, normal, nDotL);
+                const auto& hit = hits[hitIndex];
+                const Fragment fragment = rasterizer.GetBlendFragment(hit.triangle, x, y);
+                const glm::vec3 source = ShadeFragment<UseIbl>(fragment, lights, cameraPosition, lightConfig,
+                    environment, environmentTerm, nullptr);
+                color = source * hit.alpha + color * (1.0f - hit.alpha);
             }
-            if (trackShadowChanges)
-            {
-                // 多盏灯按其未遮挡的入射光加权，避免一盏弱光的阴影主导历史判断。
-                const float lightWeight = nDotL * attenuation * RenderCommon::Luminance(lightColor);
-                directLightWeight += lightWeight;
-                if (shadowMapChanged[lightIndex])
-                {
-                    const ShadowMap& previous = previousShadowMaps[lightIndex];
-                    const float previousNDotL = glm::dot(normal, -previous.lightDirection);
-                    // 在同一接收点比较两张贴图，投影抖动不会改变两次查询的位置。
-                    const float previousVisibility = previousNDotL > 0.0f
-                        ? ComputeShadowFactor(previous, position, normal, previousNDotL) : 1.0f;
-                    changedLightWeight += lightWeight * std::abs(visibility - previousVisibility);
-                }
-            }
-
-            // 漫反射（乘性叠加到基色上，避免加法饱和成纯白）。
-            diffuseTerm += albedo * lightColor * (nDotL * attenuation * lightConfig.K_Diffuse * visibility);
-
-            // Blinn-Phong 镜面反射（保持纯光源颜色，不乘 albedo，与旧管线及方案一致）。
-            glm::vec3 halfVector = glm::normalize(lightDir + viewDir);
-
-            // Plane / Triangle 等纯顶点色物体没有 Material；它们仍可使用默认高光指数。
-            const float shininess = material ? material->GetShininess() : 64.0f;
-            const float specularFactor = std::pow(std::max(glm::dot(normal, halfVector), 0.0f), shininess);
-            specularTerm += specularColor * lightColor * (specularFactor * attenuation * lightConfig.K_Specular * visibility);
+            colorBuffer[index] = Srgb::EncodePixel(color);
+            blendCoverage[index] = 1;
+            bounds.x = std::min(bounds.x, x);
+            bounds.y = std::max(bounds.y, x);
+            bounds.z = std::min(bounds.z, y);
+            bounds.w = std::max(bounds.w, y);
         }
-        if (trackShadowChanges && directLightWeight > 0.0f)
-        {
-            const float change = std::clamp(changedLightWeight / directLightWeight, 0.0f, 1.0f);
-            shadowChanges[index] = static_cast<std::uint8_t>(change * 255.0f + 0.5f);
-        }
-
-        glm::vec3 ambientTerm(0.0f);
-        if constexpr (UseIbl)
-        {
-            const float roughness = material ? material->GetRoughness() : Material::DefaultIblRoughness;
-            ambientTerm = environment->Shade(normal, viewDir, roughness, ambientColor, metallic) * lightConfig.IblIntensity;
-        }else
-        {
-            ambientTerm = ambientColor * environmentTerm;
-        }
-        colorBuffer[index] = Srgb::EncodePixel(ambientTerm + diffuseTerm + specularTerm + emissive);
     }
+    for (; opaque != opaqueFragments.end(); ++opaque)
+    {
+        colorBuffer[opaque->first] = Srgb::EncodePixel(shadeOpaque(*opaque));
+    }
+}
+
+template<bool UseIbl>
+glm::vec3 ShaderPass::ShadeFragment(const Fragment& fragment, const std::vector<Light>& lights,
+    const glm::vec3& cameraPosition, const WorldLightConfig& lightConfig,
+    const Environment* environment, const glm::vec3& environmentTerm, std::uint8_t* shadowChange) const
+{
+    const Material* material = fragment.getMaterial();
+    const glm::vec3 position = glm::vec3(fragment.getWorldPosition());
+
+    const auto [albedo, ambientColor, specularColor, emissive] = material
+        ? material->ComputeColors(fragment.getUv(), fragment.getUvLod())
+        : MaterialColors{fragment.getColor().getLinearColor(), glm::vec3(0.0f),
+                         glm::vec3(1.0f), glm::vec3(0.0f)};
+    const float metallic    = material ? material->GetMetallic() : 0.0f;
+    const glm::vec3 normal  = glm::normalize(fragment.getWorldNormal());
+    const glm::vec3 viewDir = glm::normalize(cameraPosition - position);
+
+    // 环境光只加一次（不放在光源循环里）。
+    glm::vec3 diffuseTerm(0.0f);
+    glm::vec3 specularTerm(0.0f);
+    float directLightWeight = 0.0f;
+    float changedLightWeight = 0.0f;
+    // TODO: 现在还是Bling-Phong，后续可以改成 Cook-Torrance 之类的 PBR 模型。
+    for (std::size_t lightIndex = 0; lightIndex < lights.size(); ++lightIndex)
+    {
+        const Light& light = lights[lightIndex];
+        const glm::vec3& lightColor = light.getColor().getLinearColor();
+
+        // 表面 -> 光源的方向，以及光源到达表面的强度（平行光没有距离衰减）。
+        glm::vec3 lightDir(0.0f);
+        float attenuation = 0.0f;
+        if (light.getType() == LightType::Directional)
+        {
+            lightDir = -light.getDirection();
+            attenuation = light.getIntensity();
+        }
+        else
+        {
+            // 点光源 / 聚光灯：按位置差计算方向，并做 1/d 衰减
+            // （聚光灯的锥形限制尚未实现，暂时按点光源处理）。
+            const glm::vec3 toLight = glm::vec3(light.GetPosition()) - position;
+            const float distance = std::max(glm::length(toLight), 1e-4f);
+            lightDir = toLight / distance;
+            attenuation = light.getIntensity() / distance;
+        }
+
+        const float nDotL = std::max(glm::dot(normal, lightDir), 0.0f);
+        if (nDotL <= 0.0f)
+        {
+            continue; // 背光面既不产生漫反射也不产生镜面高光。
+        }
+
+        // 阴影：目前只支持平行光（点光需要 cube shadow map）。
+        float visibility = 1.0f;
+        if (lightIndex < shadowMaps.size() && shadowMaps[lightIndex].valid)
+        {
+            // nDotL 已经算过，直接传进去省一次 dot。
+            visibility = ComputeShadowFactor(shadowMaps[lightIndex], position, normal, nDotL);
+        }
+        if (shadowChange)
+        {
+            // 多盏灯按其未遮挡的入射光加权，避免一盏弱光的阴影主导历史判断。
+            const float lightWeight = nDotL * attenuation * RenderCommon::Luminance(lightColor);
+            directLightWeight += lightWeight;
+            if (shadowMapChanged[lightIndex])
+            {
+                const ShadowMap& previous = previousShadowMaps[lightIndex];
+                const float previousNDotL = glm::dot(normal, -previous.lightDirection);
+                // 在同一接收点比较两张贴图，投影抖动不会改变两次查询的位置。
+                const float previousVisibility = previousNDotL > 0.0f
+                    ? ComputeShadowFactor(previous, position, normal, previousNDotL) : 1.0f;
+                changedLightWeight += lightWeight * std::abs(visibility - previousVisibility);
+            }
+        }
+
+        // 漫反射（乘性叠加到基色上，避免加法饱和成纯白）。
+        diffuseTerm += albedo * lightColor * (nDotL * attenuation * lightConfig.K_Diffuse * visibility);
+
+        // Blinn-Phong 镜面反射（保持纯光源颜色，不乘 albedo，与旧管线及方案一致）。
+        glm::vec3 halfVector = glm::normalize(lightDir + viewDir);
+
+        // Plane / Triangle 等纯顶点色物体没有 Material；它们仍可使用默认高光指数。
+        const float shininess = material ? material->GetShininess() : 64.0f;
+        const float specularFactor = std::pow(std::max(glm::dot(normal, halfVector), 0.0f), shininess);
+        specularTerm += specularColor * lightColor * (specularFactor * attenuation * lightConfig.K_Specular * visibility);
+    }
+    if (shadowChange && directLightWeight > 0.0f)
+    {
+        const float change = std::clamp(changedLightWeight / directLightWeight, 0.0f, 1.0f);
+        *shadowChange = static_cast<std::uint8_t>(change * 255.0f + 0.5f);
+    }
+
+    glm::vec3 ambientTerm(0.0f);
+    if constexpr (UseIbl)
+    {
+        const float roughness = material ? material->GetRoughness() : Material::DefaultIblRoughness;
+        ambientTerm = environment->Shade(normal, viewDir, roughness, ambientColor, metallic) * lightConfig.IblIntensity;
+    }else
+    {
+        ambientTerm = ambientColor * environmentTerm;
+    }
+    return ambientTerm + diffuseTerm + specularTerm + emissive;
 }
 
 namespace
@@ -626,15 +758,26 @@ void ShaderPass::ApplyFxaa(const Rasterizer& rasterizer, PthreadPool& workers)
     namespace Fxaa = RenderCommon::Fxaa;
     const int width = rasterizer.GetWidth();
     const int height = rasterizer.GetHeight();
-    if (rasterizer.dirtyMaxX < rasterizer.dirtyMinX || rasterizer.dirtyMaxY < rasterizer.dirtyMinY)
+    int minX = rasterizer.dirtyMinX;
+    int maxX = rasterizer.dirtyMaxX;
+    int minY = rasterizer.dirtyMinY;
+    int maxY = rasterizer.dirtyMaxY;
+    for (const glm::ivec4& bounds : blendBandBounds)
+    {
+        minX = std::min(minX, bounds.x);
+        maxX = std::max(maxX, bounds.y);
+        minY = std::min(minY, bounds.z);
+        maxY = std::max(maxY, bounds.w);
+    }
+    if (maxX < minX || maxY < minY)
     {
         return;
     }
 
-    const int scanMinX = std::max(0, rasterizer.dirtyMinX - 1);
-    const int scanMaxX = std::min(width - 1, rasterizer.dirtyMaxX + 1);
-    const int scanMinY = std::max(0, rasterizer.dirtyMinY - 1);
-    const int scanMaxY = std::min(height - 1, rasterizer.dirtyMaxY + 1);
+    const int scanMinX = std::max(0, minX - 1);
+    const int scanMaxX = std::min(width - 1, maxX + 1);
+    const int scanMinY = std::max(0, minY - 1);
+    const int scanMaxY = std::min(height - 1, maxY + 1);
     if (scanMinX > scanMaxX || scanMinY > scanMaxY)
     {
         return;

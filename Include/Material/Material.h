@@ -10,6 +10,13 @@
 
 class Texture2D;
 
+enum class AlphaMode
+{
+    Opaque,
+    Mask,
+    Blend
+};
+
 struct MaterialColors
 {
     glm::vec3 albedo;
@@ -40,6 +47,9 @@ public:
     float GetShininess() const { return shininess; }          // Ns
     float GetRoughness() const { return Roughness; }
     float GetMetallic()  const { return Metallic; }
+    AlphaMode GetAlphaMode() const { return alphaMode; }
+    float GetOpacity() const { return opacity; }
+    float GetAlphaCutoff() const { return alphaCutoff; }
 
     void SetAmbient(const glm::vec3& newAmbient) { ambient = newAmbient; }
     void SetDiffuse(const glm::vec3& newDiffuse) { diffuse = newDiffuse; }
@@ -48,6 +58,9 @@ public:
     void SetShininess(float newShininess) { shininess = newShininess; }
     void SetRoughness(float roughness);
     void SetMetallic(float metallic);
+    void SetAlphaMode(AlphaMode mode) { alphaMode = mode; }
+    void SetOpacity(float value);
+    void SetAlphaCutoff(float value);
 
     // map_Kd 的原始声明（相对 .mtl 的路径），保留用于日志 / 调试；空 = 没有贴图声明。
     const std::string& GetDiffuseTexturePath() const { return diffuseTexturePath; }
@@ -58,6 +71,13 @@ public:
     // 非拥有指针，可直接放进 Fragment / VertexOut；返回 nullptr 表示该材质没有可用贴图。
     const Texture2D* GetDiffuseTexture() const { return diffuseTexture.get(); }
     bool HasDiffuseTexture() const;
+
+    const std::string& GetOpacityTexturePath() const { return opacityTexturePath; }
+    void SetOpacityTexturePath(const std::string& path) { opacityTexturePath = path; }
+    const Texture2D* GetOpacityTexture() const { return opacityTexture.get(); }
+    void SetOpacityTexture(std::shared_ptr<Texture2D> texture);
+    const Texture2D* GetAlphaTexture() const;
+    float ComputeAlpha(const glm::vec2& uv, float lod) const;
 
     // 漫反射基色 albedo
     glm::vec3 ComputeAlbedo(const glm::vec2& uv, float uvLod = 0.0f) const;
@@ -81,6 +101,11 @@ private:
     float shininess = 64.0f;               // Ns
     float Roughness = DefaultIblRoughness; //粗糙度
     float Metallic  = 1.0f;                //金属度
+    AlphaMode alphaMode = AlphaMode::Opaque;
+    float opacity = 1.0f;
+    float alphaCutoff = 0.5f;
     std::string diffuseTexturePath;       // map_Kd 原始声明
     std::shared_ptr<Texture2D> diffuseTexture; // 解码后的贴图；空 = 无贴图或加载失败
+    std::string opacityTexturePath;
+    std::shared_ptr<Texture2D> opacityTexture;
 };

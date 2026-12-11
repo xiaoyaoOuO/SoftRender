@@ -1,4 +1,5 @@
 #include "Utility/Clipper.h"
+#include "Material/Material.h"
 
 #include <cstddef>
 #include <utility>
@@ -55,6 +56,8 @@ int ClipTriangleAgainstFrustum(const std::array<ClipVertex, 3>& triangle,
     std::array<ClipVertex, kMaxClipPolygonVertices>* currentPolygon = &bufferA;
     std::array<ClipVertex, kMaxClipPolygonVertices>* nextPolygon = &bufferB;
     int vertexCount = 3;
+    const Material* material = triangle[0].material;
+    const bool sharedCoverage = material && material->GetAlphaMode() != AlphaMode::Opaque;
 
     for (int plane = 0; plane < RenderCommon::Clipper::PlaneCount && vertexCount > 0; ++plane)
     {
@@ -73,8 +76,17 @@ int ClipTriangleAgainstFrustum(const std::array<ClipVertex, 3>& triangle,
             // 这条边穿过裁剪平面：在交点处生成新顶点。
             if ((currentDistance >= 0.0f) != (followingDistance >= 0.0f))
             {
-                const float t = currentDistance / (currentDistance - followingDistance);
-                (*nextPolygon)[nextVertexCount++] = LerpClipVertex(currentVertex, followingVertex, t);
+                // 有覆盖规则的材质从边内端点开始插值，让反向共享边生成相同的交点。
+                if (sharedCoverage && currentDistance < 0.0f)
+                {
+                    const float t = followingDistance / (followingDistance - currentDistance);
+                    (*nextPolygon)[nextVertexCount++] = LerpClipVertex(followingVertex, currentVertex, t);
+                }
+                else
+                {
+                    const float t = currentDistance / (currentDistance - followingDistance);
+                    (*nextPolygon)[nextVertexCount++] = LerpClipVertex(currentVertex, followingVertex, t);
+                }
             }
         }
 

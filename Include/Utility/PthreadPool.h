@@ -18,6 +18,8 @@ public:
 
     int Start(std::size_t workerCount);
     std::size_t GetWorkerCount() const { return threads.size(); }
+    // Within a task, the index identifies its worker. Serial tasks use index 0.
+    std::size_t GetCurrentWorkerIndex() const;
 
     void Run(std::size_t taskCount, const std::function<void(std::size_t)>& task);
     void RunRanges(std::size_t itemCount, std::size_t grain,
@@ -33,6 +35,7 @@ private:
     pthread_cond_t workAvailable = PTHREAD_COND_INITIALIZER;
     pthread_cond_t batchDone = PTHREAD_COND_INITIALIZER;
     bool stopping = false;
+    std::size_t nextWorkerIndex = 0;
 
     const std::function<void(std::size_t)>* currentTask = nullptr;
     std::size_t nextTask = 0;

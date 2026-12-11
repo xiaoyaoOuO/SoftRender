@@ -34,7 +34,7 @@ private:
     void DrawSkyboxes(World& world);
     void DrawInspector(World& world);
     void DrawRenderThreads(World& world);
-    bool DrawTexture(Material& material);
+    bool DrawTexture(Material& material, bool opacityMap);
     void StartModelLoad(const EditorAsset& asset);
     void FinishModelLoad(World& world);
     void ApplySkybox(World& world, const std::filesystem::path& directory, const std::string& label);
@@ -48,6 +48,7 @@ private:
     std::vector<Material*> selectedMaterials;
     std::size_t materialIndex = 0;
     std::array<char, 1024> texturePath{};
+    std::array<char, 1024> opacityTexturePath{};
     bool autoThreads;
     std::array<char, 32> manualThreads{};
 

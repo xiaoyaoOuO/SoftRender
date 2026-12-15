@@ -23,3 +23,5 @@ cmake-build-*/
 .tmp/
 .vscode/
 assets/
+.VSCodeCounter/
+.dsh-acl-recovery/

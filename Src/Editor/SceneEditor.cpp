@@ -79,9 +79,8 @@ bool EditVector(const char* label, glm::vec3& value, float speed, const char* fo
     return changed && std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z);
 }
 
-void DrawTransform(World& world, Object& object)
+void DrawAxisHeaders()
 {
-    ImGui::SeparatorText("Transform");
     const float axisStart = ImGui::GetCursorPosX();
     const float axisWidth = ImGui::GetContentRegionAvail().x / 3.0f;
     ImGui::TextDisabled("X");
@@ -89,6 +88,13 @@ void DrawTransform(World& world, Object& object)
     ImGui::TextDisabled("Y");
     ImGui::SameLine(axisStart + 2 * axisWidth);
     ImGui::TextDisabled("Z");
+}
+
+void DrawTransform(World& world, Object& object)
+{
+    (void)world;
+    ImGui::SeparatorText("Transform");
+    DrawAxisHeaders();
     glm::vec3 position(object.GetPosition());
     if (EditVector("Position", position, 0.02f, "%.3f"))
     {
@@ -190,7 +196,39 @@ bool DrawMaterialParameters(Material& material)
     return changed;
 }
 
-void DrawViewport(SDL_Texture* frameTexture, int width, int height, const ImVec2& panelSize)
+void DrawLightOutlines(const World& world, std::optional<std::size_t> selectedLight, ImVec2 start, ImVec2 size)
+{
+    const Camera& camera = world.GetCamera();
+    const auto vp = camera.getProjectionMatrix() * camera.getViewMatrix();
+    auto* draw = ImGui::GetWindowDrawList();
+    draw->PushClipRect(start, {start.x + size.x, start.y + size.y}, true);
+    const auto project = [&](glm::vec4 p) {
+        return ImVec2(start.x + size.x * (0.5f + 0.5f*p.x/p.w),
+                      start.y + size.y * (0.5f - 0.5f*p.y/p.w));
+    };
+    const auto line = [&](glm::dvec3 from, glm::dvec3 to, ImU32 color, float thickness) {
+        const auto a = vp * glm::vec4(from, 1), b = vp * glm::vec4(to, 1);
+        if (a.w > 0 && b.w > 0) draw->AddLine(project(a), project(b), color, thickness);
+    };
+    const auto& lights = world.GetLights();
+    for (std::size_t i = 0; i < lights.size(); ++i)
+    {
+        const auto r = Ltc::Prepare(lights[i]);
+        if (!r.active) continue;
+        const bool isSelected = selectedLight && *selectedLight == i;
+        const float thickness = isSelected ? 3.0f : 2.0f;
+        const ImU32 borderColor = isSelected ? IM_COL32(255, 232, 128, 255) : IM_COL32(255, 211, 97, 210);
+        for (int corner = 0; corner < 4; ++corner)
+            line(r.corners[corner], r.corners[(corner+1)%4], borderColor, thickness);
+        const auto offset = r.normal * glm::length(r.w);
+        line(r.center, r.center + offset, IM_COL32(88,240,218,255), thickness);
+        if (r.twoSided) line(r.center, r.center - offset, IM_COL32(88,240,218,255), thickness);
+    }
+    draw->PopClipRect();
+}
+
+void DrawViewport(const World& world, bool showLights, std::optional<std::size_t> selectedLight,
+                  SDL_Texture* frameTexture, int width, int height, const ImVec2& panelSize)
 {
     ImGui::BeginChild("Viewport", panelSize, PanelFlags, ImGuiWindowFlags_NoScrollbar);
     ImGui::TextUnformatted("Viewport");
@@ -209,6 +247,7 @@ void DrawViewport(SDL_Texture* frameTexture, int width, int height, const ImVec2
         ImGui::SetCursorScreenPos({origin.x + (available.x - size.x) * 0.5f,
                                    origin.y + (available.y - size.y) * 0.5f});
         ImGui::Image(static_cast<ImTextureID>(reinterpret_cast<std::uintptr_t>(frameTexture)), size);
+        if (showLights) DrawLightOutlines(world, selectedLight, ImGui::GetItemRectMin(), size);
     }
     ImGui::EndChild();
 }
@@ -217,6 +256,45 @@ std::string MaterialLabel(const Material& material, std::size_t index)
 {
     return std::to_string(index + 1) + "  " +
            (material.GetName().empty() ? "Material" : material.GetName());
+}
+
+std::string LightLabel(const std::vector<Light>& lights, std::size_t index)
+{
+    const LightType type = lights[index].getType();
+    std::size_t ordinal = 0;
+    std::size_t total = 0;
+    for (std::size_t i = 0; i < lights.size(); ++i)
+    {
+        if (lights[i].getType() == type)
+        {
+            ++total;
+            if (i <= index)
+            {
+                ++ordinal;
+            }
+        }
+    }
+    const char* base = "Light";
+    switch (type)
+    {
+    case LightType::Directional:
+        base = "Directional Light";
+        break;
+    case LightType::Point:
+        base = "Point Light";
+        break;
+    case LightType::Spot:
+        base = "Spot Light";
+        break;
+    case LightType::RectArea:
+        base = "Rectangle Light";
+        break;
+    }
+    if (type == LightType::RectArea || total > 1)
+    {
+        return std::string(base) + " " + std::to_string(ordinal);
+    }
+    return base;
 }
 } // namespace
 
@@ -229,11 +307,22 @@ SceneEditor::SceneEditor(const World& world)
 
 void SceneEditor::Draw(World& world, SDL_Texture* frameTexture, int renderWidth, int renderHeight)
 {
-    if (selectInitialObject && !world.GetObjects().empty())
+    if (selectInitialObject)
     {
-        SelectObject(world.GetObjects().front().object);
+        if (!world.GetObjects().empty())
+        {
+            SelectObject(world.GetObjects().front().object);
+        }
+        else if (!world.GetLights().empty())
+        {
+            SelectLight(0);
+        }
     }
     selectInitialObject = false;
+    if (selectedLight && *selectedLight >= world.GetLights().size())
+    {
+        selectedLight.reset();
+    }
     FinishModelLoad(world);
 
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
@@ -254,7 +343,7 @@ void SceneEditor::Draw(World& world, SDL_Texture* frameTexture, int renderWidth,
     DrawAssets(world);
     ImGui::EndChild();
     ImGui::SameLine();
-    DrawViewport(frameTexture, renderWidth, renderHeight, {available.x - leftWidth - rightWidth - 2 * gap, height});
+    DrawViewport(world, showLights, selectedLight, frameTexture, renderWidth, renderHeight, {available.x - leftWidth - rightWidth - 2 * gap, height});
     ImGui::SameLine();
     ImGui::BeginChild("Inspector", {rightWidth, height}, PanelFlags);
     int aaMode = static_cast<int>(world.GetAntiAliasingMode());
@@ -312,6 +401,7 @@ void SceneEditor::DrawRenderThreads(World& world)
 
 void SceneEditor::SelectObject(const std::shared_ptr<Object>& object)
 {
+    selectedLight.reset();
     selection = object;
     materialIndex = 0;
     texturePath.fill('\0');
@@ -338,23 +428,40 @@ void SceneEditor::SelectObject(const std::shared_ptr<Object>& object)
     }
 }
 
+void SceneEditor::SelectLight(std::optional<std::size_t> index)
+{
+    SelectObject(nullptr);
+    selectedLight = index;
+}
+
 void SceneEditor::DrawObjects(World& world, float height)
 {
     ImGui::BeginChild("Scene objects", {0, height}, PanelFlags);
-    ImGui::TextUnformatted("Scene Objects");
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Scene");
     ImGui::SameLine();
-    ImGui::TextDisabled("%zu", world.GetObjects().size());
+    ImGui::TextDisabled("%zu", world.GetObjects().size() + world.GetLights().size());
+    ImGui::SameLine();
+    if (ImGui::SmallButton("+ Rect Light"))
+    {
+        world.AddRectangle();
+        SelectLight(world.GetLights().size() - 1);
+        revealSelection = true;
+        SetStatus("Rectangle light added.");
+    }
     ImGui::Separator();
 
     ImGui::BeginChild("Object list", {0, -ImGui::GetFrameHeightWithSpacing()});
+    ImGui::SeparatorText("Objects");
     if (world.GetObjects().empty())
     {
         ImGui::TextDisabled("No objects in the scene.");
     }
+    ImGui::PushID("Objects");
     for (const SceneObject& entry : world.GetObjects())
     {
         ImGui::PushID(entry.object.get());
-        const bool selected = entry.object == selection.lock();
+        const bool selected = !selectedLight && entry.object == selection.lock();
         if (ImGui::Selectable(entry.name.c_str(), selected) && !selected)
         {
             SelectObject(entry.object);
@@ -366,17 +473,63 @@ void SceneEditor::DrawObjects(World& world, float height)
         }
         ImGui::PopID();
     }
+    ImGui::PopID();
+
+    ImGui::SeparatorText("Lights");
+    const auto& lights = world.GetLights();
+    if (lights.empty())
+    {
+        ImGui::TextDisabled("No lights in the scene.");
+    }
+    ImGui::PushID("Lights");
+    for (std::size_t i = 0; i < lights.size(); ++i)
+    {
+        ImGui::PushID(static_cast<int>(i));
+        const bool selected = selectedLight && *selectedLight == i;
+        const std::string label = LightLabel(lights, i);
+        if (!lights[i].enabled)
+        {
+            ImGui::PushStyleColor(ImGuiCol_Text, Muted);
+        }
+        if (ImGui::Selectable(label.c_str(), selected) && !selected)
+        {
+            SelectLight(i);
+        }
+        if (!lights[i].enabled)
+        {
+            ImGui::PopStyleColor();
+        }
+        if (selected && revealSelection)
+        {
+            ImGui::SetScrollHereY();
+            revealSelection = false;
+        }
+        ImGui::PopID();
+    }
+    ImGui::PopID();
     ImGui::EndChild();
 
-    const auto object = selection.lock();
-    ImGui::BeginDisabled(!object);
-    if (ImGui::Button("Unload Object", {-FLT_MIN, 0}))
+    if (selectedLight && *selectedLight < lights.size())
     {
-        world.RemoveObject(*object);
-        SelectObject(nullptr);
-        SetStatus("Object unloaded.");
+        if (ImGui::Button("Remove Light", {-FLT_MIN, 0}))
+        {
+            world.RemoveLight(*selectedLight);
+            SelectLight(std::nullopt);
+            SetStatus("Light removed.");
+        }
     }
-    ImGui::EndDisabled();
+    else
+    {
+        const auto object = selection.lock();
+        ImGui::BeginDisabled(!object);
+        if (ImGui::Button("Unload Object", {-FLT_MIN, 0}))
+        {
+            world.RemoveObject(*object);
+            SelectObject(nullptr);
+            SetStatus("Object unloaded.");
+        }
+        ImGui::EndDisabled();
+    }
     ImGui::EndChild();
 }
 
@@ -453,14 +606,123 @@ void SceneEditor::DrawSkyboxes(World& world)
     }
 }
 
+void SceneEditor::DrawLightInspector(World& world, std::size_t lightIndex)
+{
+    const auto& lights = world.GetLights();
+    if (lightIndex >= lights.size())
+    {
+        return;
+    }
+
+    Light light = lights[lightIndex];
+    const LightType type = light.getType();
+    const std::string label = LightLabel(lights, lightIndex);
+    ImGui::TextColored(Accent, "%s", label.c_str());
+
+    ImGui::PushID("Light");
+    ImGui::PushID(static_cast<int>(lightIndex));
+
+    bool changed = false;
+    constexpr ImGuiSliderFlags clamp = ImGuiSliderFlags_AlwaysClamp;
+
+    ImGui::SeparatorText("Light");
+    changed |= ImGui::Checkbox("Enabled", &light.enabled);
+    if (type == LightType::RectArea)
+    {
+        ImGui::SameLine();
+        changed |= ImGui::Checkbox("Two-sided", &light.twoSided);
+        ImGui::Checkbox("Show light outlines", &showLights);
+    }
+
+    glm::vec3 color = light.getColor().getLinearColor();
+    Label("Color (Linear RGB)");
+    if (ImGui::ColorEdit3("##color", glm::value_ptr(color), ImGuiColorEditFlags_Float) &&
+        std::isfinite(color.x) && std::isfinite(color.y) && std::isfinite(color.z))
+    {
+        light.setColor(Color(color));
+        changed = true;
+    }
+
+    float intensity = light.getIntensity();
+    Label("Intensity");
+    if (ImGui::DragFloat("##intensity", &intensity, 0.01f, 0.0f, FLT_MAX, "%.3f", clamp) &&
+        std::isfinite(intensity))
+    {
+        light.setIntensity(intensity);
+        changed = true;
+    }
+
+    ImGui::SeparatorText("Transform");
+    DrawAxisHeaders();
+    if (type == LightType::Directional || type == LightType::Spot)
+    {
+        glm::vec3 direction = light.getDirection();
+        if (EditVector("Direction", direction, 0.02f, "%.3f") &&
+            glm::dot(direction, direction) > 1e-8f)
+        {
+            light.SetDirection(direction);
+            changed = true;
+        }
+    }
+    if (type != LightType::Directional)
+    {
+        glm::vec3 position(light.GetPosition());
+        if (EditVector("Position", position, 0.02f, "%.3f"))
+        {
+            light.SetPosition(glm::vec4(position, 1.0f));
+            changed = true;
+        }
+    }
+    if (type == LightType::RectArea)
+    {
+        glm::vec3 rotation = light.GetRotation();
+        if (EditVector("Rotation (deg)", rotation, 0.5f, "%.1f"))
+        {
+            light.SetRotation(rotation);
+            changed = true;
+        }
+
+        ImGui::SeparatorText("Area");
+        float width = light.width;
+        Label("Width");
+        if (ImGui::DragFloat("##width", &width, 0.02f, 0.001f, FLT_MAX, "%.3f", clamp) &&
+            std::isfinite(width))
+        {
+            light.width = width;
+            changed = true;
+        }
+        float height = light.height;
+        Label("Height");
+        if (ImGui::DragFloat("##height", &height, 0.02f, 0.001f, FLT_MAX, "%.3f", clamp) &&
+            std::isfinite(height))
+        {
+            light.height = height;
+            changed = true;
+        }
+    }
+
+    if (changed)
+    {
+        world.UpdateLight(lightIndex, light);
+    }
+
+    ImGui::PopID();
+    ImGui::PopID();
+}
+
 void SceneEditor::DrawInspector(World& world)
 {
     ImGui::TextUnformatted("Inspector");
     ImGui::Separator();
+    if (selectedLight && *selectedLight < world.GetLights().size())
+    {
+        DrawLightInspector(world, *selectedLight);
+        return;
+    }
     const auto object = selection.lock();
     if (!object)
     {
-        ImGui::TextDisabled("Select a scene object.");
+        ImGui::TextDisabled("Select a scene object or light.");
         return;
     }
     const auto entry = std::ranges::find_if(world.GetObjects(),

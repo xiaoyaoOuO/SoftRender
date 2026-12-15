@@ -5,6 +5,7 @@
 #include <array>
 #include <future>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -29,10 +30,12 @@ private:
     };
 
     void SelectObject(const std::shared_ptr<Object>& object);
+    void SelectLight(std::optional<std::size_t> index);
     void DrawObjects(World& world, float height);
     void DrawAssets(World& world);
     void DrawSkyboxes(World& world);
     void DrawInspector(World& world);
+    void DrawLightInspector(World& world, std::size_t lightIndex);
     void DrawRenderThreads(World& world);
     bool DrawTexture(Material& material, bool opacityMap);
     void StartModelLoad(const EditorAsset& asset);
@@ -43,12 +46,14 @@ private:
     AssetCatalog assets;
     std::filesystem::path selectedAsset;
     std::weak_ptr<Object> selection;
+    std::optional<std::size_t> selectedLight;
     bool selectInitialObject = true;
     bool revealSelection = false;
     std::vector<Material*> selectedMaterials;
     std::size_t materialIndex = 0;
     std::array<char, 1024> texturePath{};
     std::array<char, 1024> opacityTexturePath{};
+    bool showLights = false;
     bool autoThreads;
     std::array<char, 32> manualThreads{};
 

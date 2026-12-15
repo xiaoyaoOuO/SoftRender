@@ -8,6 +8,7 @@
 
 #include "Fragment/Fragment.h"
 #include "Light/LightConfig.h"
+#include "Light/Ltc.h"
 #include "Objects/Light.h"
 #include "Rasterizer/Rasterizer.h"
 #include "Utility/RenderCommon.h"
@@ -113,6 +114,7 @@ private:
     // 后处理缓冲随帧缓冲尺寸分配，供各帧复用。
     std::vector<float> aaSamples;          // 亮度
     std::vector<glm::u8vec4> aaResult;     // 抗锯齿输出副本
+    std::vector<Ltc::Rectangle> rectangles;// 预计算的 LTC 矩形光源数据，供片元着色器使用。
     std::vector<ShadowMap> shadowMaps;     // 与 lights 一一对应（下标相同）
     std::vector<ShadowMap> previousShadowMaps;
     std::vector<std::uint8_t> shadowMapChanged;

@@ -23,8 +23,8 @@ void PrintUsage(const char* executable)
         << "  --height <pixels>    Framebuffer height (default: 720)\n"
         << "  --threads <count>    Render threads (auto: min(logical CPUs, 12), at least 1)\n"
         << "                       1 uses the main thread; N > 1 starts N workers\n"
-        << "  --scene <name>       character (default) or iblgrid\n"
-        << "  --environment <dir>  Environment directory (default: assets/cubemap/GraceCathedral) or off\n"
+        << "  --scene <name>       character (default), iblgrid or ltc\n"
+        << "  --environment <dir>  Environment directory or off (ltc: off, others: assets/cubemap/GraceCathedral)\n"
         << "  --ibl <mode>         full (default), diffuse, specular, or off (sky only)\n"
         << "  --aa <mode>          taa (default), fxaa, or off\n"
         << "  --headless           Use SDL's dummy video driver (no window)\n"
@@ -64,6 +64,7 @@ int main(int argc, char** argv)
     ScreenConfig config;
 
     WorldSettings settings;
+    bool explicitEnvironment = false;
 
     // --time：动画起始时刻（秒），用于确定性快照。
     float startTime = 0.0f;
@@ -100,10 +101,15 @@ int main(int argc, char** argv)
             if (argument == "--environment" && !value.empty())
             {
                 settings.environmentDirectory = value;
+                explicitEnvironment = true;
             }
             else if (argument == "--scene" && value == "character")
             {
                 settings.sceneKind = SceneKind::Character;
+            }
+            else if (argument == "--scene" && value == "ltc")
+            {
+                settings.sceneKind = SceneKind::Ltc;
             }
             else if (argument == "--scene" && value == "iblgrid")
             {
@@ -181,6 +187,8 @@ int main(int argc, char** argv)
         }
     }
 
+    if (!explicitEnvironment && settings.sceneKind == SceneKind::Ltc)
+        settings.environmentDirectory = "off";
     RegisterExecutableDirectory(argv[0]);
 
     World world;

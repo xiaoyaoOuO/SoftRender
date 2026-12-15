@@ -421,6 +421,9 @@ void World::PrepareTriangles(const glm::mat4& viewProjection)
     ndcTriangles.clear();
 
     const bool useTaa = antiAliasing == AntiAliasingMode::Taa;
+    const bool needsCasters = std::ranges::any_of(lights, [](const Light& light) {
+        return light.enabled && light.getType() == LightType::Directional;
+    });
     const bool reproject = useTaa && temporalAA.HasHistory();
     // 将 (ndc.x, ndc.y, ndc.z, 1) 逆变换为齐次世界坐标，交给重投影矩阵继续变换。
     const glm::mat4 ndcToWorld = reproject ? glm::inverse(viewProjection) : glm::mat4(1.0f);
@@ -449,7 +452,7 @@ void World::PrepareTriangles(const glm::mat4& viewProjection)
             previousModelMatrices[objectIndex] = model;
         }
         object->GetWorldTriangles(objectTriangles, &workers);
-        if (object->CastsShadow())
+        if (needsCasters && object->CastsShadow())
         {
             for (std::size_t i = 0; i < objectTriangles.size(); ++i)
             {
@@ -538,6 +541,11 @@ void World::BuildScene()
     objects.clear();
     lights.clear();
 
+    if (sceneKind == SceneKind::Ltc)
+    {
+        BuildLtcScene();
+        return;
+    }
     if (sceneKind == SceneKind::IblGrid)
     {
         BuildIblGridScene();
@@ -670,4 +678,74 @@ void World::BuildIblGridScene()
     // 不添加任何直接光：球面完全由 IBL 照明，避免 Blinn-Phong 高光干扰对比。
     shadowCasterTriangles.reserve(objects.size() * 4096);
     ndcTriangles.reserve(shadowCasterTriangles.capacity());
+}
+
+void World::AddRectangle()
+{
+    Light light;
+    light.setType(LightType::RectArea);
+    light.SetPosition({0, 3, 4, 1});
+    light.SetRotation({145, 0, -9});
+    light.width = 7.f;
+    light.height = 2.4f;
+    light.setIntensity(1.15f);
+    lights.push_back(light);
+    InvalidateTemporalHistory();
+}
+
+void World::UpdateLight(std::size_t index, const Light& light)
+{
+    if (index >= lights.size()) return;
+    Light& old = lights[index];
+    if (old.getType() == light.getType() && old.GetPosition() == light.GetPosition() &&
+        old.GetRotation() == light.GetRotation() && old.getDirection() == light.getDirection() &&
+        old.width == light.width && old.height == light.height && old.twoSided == light.twoSided &&
+        old.enabled == light.enabled && old.getIntensity() == light.getIntensity() &&
+        old.getColor().getLinearColor() == light.getColor().getLinearColor()) return;
+    old = light;
+    InvalidateTemporalHistory();
+}
+
+void World::RemoveLight(std::size_t index)
+{
+    if (index >= lights.size()) return;
+    lights.erase(lights.begin() + static_cast<std::ptrdiff_t>(index));
+    InvalidateTemporalHistory();
+}
+
+void World::BuildLtcScene()
+{
+    const float aspect = camera.GetAspectRatio();
+    const float depth = std::max(3.5f, 6.2f / aspect) / std::tan(glm::radians(12.f));
+    camera = Camera({0, 0, depth}, glm::vec3(0), 24.f, aspect, 0.1f, 1000.f);
+    AddRectangle();
+    auto floor = std::make_shared<Plane>(Color(glm::vec3(0.42f)));
+    floor->SetPosition({0, -2.22f, 0, 1});
+    floor->SetScale({32, 1, 24});
+    objects.push_back({"Ground", floor});
+
+    constexpr float roughness[] = {0.03f, 0.1f, 0.25f, 0.5f, 0.8f};
+    for (int row = 0; row < 2; ++row)
+    {
+        const glm::vec3 color = row ? glm::vec3(0.88f, 0.44f, 0.16f) : glm::vec3(0.15f, 0.56f, 0.87f);
+        for (int col = 0; col < 5; ++col)
+        {
+            auto sphere = std::make_shared<Model>();
+            std::string error;
+            if (!sphere->Load(WorldConfig::SPHERE_MODEL_PATH, &error))
+            {
+                std::cerr << "LTC sphere: " << error << ". Run python tools/make_sphere.py\n";
+                return;
+            }
+            for (const auto& material : sphere->GetMesh().materials)
+            {
+                material->SetDiffuse(color);
+                material->SetAmbient(color);
+                material->SetMetallic(float(row));
+                material->SetRoughness(roughness[col]);
+            }
+            sphere->SetPosition({(col-2)*2.35f, row ? -1.2f : 1.2f, 0, 1});
+            objects.push_back({std::string(row ? "Metal " : "Dielectric ") + std::to_string(col+1), sphere});
+        }
+    }
 }

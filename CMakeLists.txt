@@ -17,6 +17,7 @@ endif()
 # ---------------------------------------------------------------------------
 add_executable(SoftRender
     Src/main.cpp
+    Src/Light/Ltc.cpp
     Src/World.cpp
     Src/Camera/Camera.cpp
     Src/Color/Color.cpp
@@ -45,6 +46,7 @@ add_executable(SoftRender
 )
 
 target_include_directories(SoftRender PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Include")
+configure_file(third_party/ltc/LICENSE "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/LTC-LICENSE.txt" COPYONLY)
 
 set(THREADS_PREFER_PTHREAD_FLAG TRUE)
 find_package(Threads REQUIRED)
@@ -210,3 +212,13 @@ add_custom_target(screenshot
     USES_TERMINAL
     COMMENT "Rendering one frame to ${CMAKE_BINARY_DIR}/screenshot.ppm"
 )
+
+add_executable(LtcTests EXCLUDE_FROM_ALL
+    tests/LtcTests.cpp Src/Light/Ltc.cpp Src/Objects/Light.cpp
+    Src/Objects/Object.cpp Src/Vertex/Vertex.cpp Src/Color/Color.cpp)
+target_include_directories(LtcTests PRIVATE Include)
+if(TARGET glm::glm)
+    target_link_libraries(LtcTests PRIVATE glm::glm)
+else()
+    target_include_directories(LtcTests PRIVATE "${GLM_INCLUDE_DIR}")
+endif()

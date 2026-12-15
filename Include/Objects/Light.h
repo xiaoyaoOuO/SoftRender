@@ -5,12 +5,16 @@ enum class LightType
 {
     Directional, // 平行光
     Point,       // 点光源
-    Spot         // 聚光灯
+    Spot,         // 聚光灯
+    RectArea
 };
 
 class Light: public Object{
 public:
     Light();
+
+    float width = 4.f, height = 2.f;
+    bool twoSided = false, enabled = true;
 
     virtual std::vector<std::array<Vertex, 3>> getVertices() const override;
 

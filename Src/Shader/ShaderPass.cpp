@@ -134,7 +134,7 @@ void ShaderPass::GenerateShadowMaps(const std::vector<Light> &lights,
     {
         const Light& light = lights[lightIndex];
         // 点光源 / 聚光灯的阴影需要 cube shadow map（6 张深度图），这里暂不实现。
-        if (light.getType() != LightType::Directional)
+        if (!light.enabled || light.getType() != LightType::Directional)
         {
             continue;
         }
@@ -519,6 +519,12 @@ void ShaderPass::Shade(const Rasterizer& rasterizer, const std::vector<Light>& l
     const glm::vec3& cameraPosition, const WorldLightConfig& lightConfig, PthreadPool& workers,
     const Environment* environment)
 {
+    rectangles.clear();
+    if (std::ranges::any_of(lights, [](const Light& l) { return l.getType() == LightType::RectArea && l.enabled; }))
+    {
+        rectangles.reserve(lights.size());
+        for (const Light& light : lights) rectangles.push_back(Ltc::Prepare(light));
+    }
     const bool hasBlend = rasterizer.HasBlendTriangles();
     blendCoverage.assign(hasBlend ? colorBuffer.size() : 0, 0);
     blendBandBounds.assign(hasBlend ? rasterizer.GetFragmentBandCount() : 0,
@@ -638,6 +644,7 @@ glm::vec3 ShaderPass::ShadeFragment(const Fragment& fragment, const std::vector<
         : MaterialColors{fragment.getColor().getLinearColor(), glm::vec3(0.0f),
                          glm::vec3(1.0f), glm::vec3(0.0f)};
     const float metallic    = material ? material->GetMetallic() : 0.0f;
+    const float roughness   = material ? material->GetRoughness() : Material::DefaultIblRoughness;
     const glm::vec3 normal  = glm::normalize(fragment.getWorldNormal());
     const glm::vec3 viewDir = glm::normalize(cameraPosition - position);
 
@@ -650,6 +657,7 @@ glm::vec3 ShaderPass::ShadeFragment(const Fragment& fragment, const std::vector<
     for (std::size_t lightIndex = 0; lightIndex < lights.size(); ++lightIndex)
     {
         const Light& light = lights[lightIndex];
+        if (!light.enabled || light.getType() == LightType::RectArea) continue;
         const glm::vec3& lightColor = light.getColor().getLinearColor();
 
         // 表面 -> 光源的方向，以及光源到达表面的强度（平行光没有距离衰减）。
@@ -719,13 +727,17 @@ glm::vec3 ShaderPass::ShadeFragment(const Fragment& fragment, const std::vector<
     glm::vec3 ambientTerm(0.0f);
     if constexpr (UseIbl)
     {
-        const float roughness = material ? material->GetRoughness() : Material::DefaultIblRoughness;
         ambientTerm = environment->Shade(normal, viewDir, roughness, ambientColor, metallic) * lightConfig.IblIntensity;
     }else
     {
         ambientTerm = ambientColor * environmentTerm;
     }
-    return ambientTerm + diffuseTerm + specularTerm + emissive;
+    glm::vec3 result = ambientTerm + diffuseTerm + specularTerm + emissive;
+    if (!rectangles.empty())
+    {
+        result += Ltc::Evaluate(rectangles, position, normal, viewDir, albedo, roughness, metallic);
+    }
+    return result;
 }
 
 namespace

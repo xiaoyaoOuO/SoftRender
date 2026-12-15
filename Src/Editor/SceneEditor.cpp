@@ -164,7 +164,6 @@ bool DrawMaterialParameters(Material& material)
     };
     editColor("Diffuse (Kd)", material.GetDiffuse(), &Material::SetDiffuse);
     editColor("Ambient (Ka)", material.GetAmbient(), &Material::SetAmbient);
-    editColor("Specular (Ks)", material.GetSpecular(), &Material::SetSpecular);
     editColor("Emissive (Ke)", material.GetEmissive(), &Material::SetEmissive);
 
     constexpr ImGuiSliderFlags clamp = ImGuiSliderFlags_AlwaysClamp;
@@ -194,14 +193,6 @@ bool DrawMaterialParameters(Material& material)
             material.SetAlphaCutoff(cutoff);
             changed = true;
         }
-    }
-    float shininess = material.GetShininess();
-    Label("Shininess (Ns)");
-    if (ImGui::DragFloat("##shininess", &shininess, 1.0f, 0.0f, FLT_MAX, "%.1f", clamp) &&
-        std::isfinite(shininess))
-    {
-        material.SetShininess(shininess);
-        changed = true;
     }
     float roughness = material.GetRoughness();
     Label("Roughness");

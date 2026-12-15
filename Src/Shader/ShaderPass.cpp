@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <numbers>
 
 #include <glm/ext/matrix_clip_space.hpp>
 #include <glm/ext/matrix_transform.hpp>
@@ -17,6 +18,38 @@
 
 
 namespace Shadow = RenderCommon::Shadow;
+
+namespace
+{
+constexpr float kPi = std::numbers::pi_v<float>;
+constexpr float kInvPi = std::numbers::inv_pi_v<float>;
+
+// GGX / Trowbridge-Reitz 法线分布函数 D(N, H, alpha)，alpha = roughness^2。
+float DistributionGgx(float nDotH, float alpha)
+{
+    const float alpha2 = alpha * alpha;
+    const float denom = nDotH * nDotH * (alpha2 - 1.0f) + 1.0f;
+    return alpha2 / (kPi * denom * denom);
+}
+
+// Smith Schlick-GGX 单向几何遮蔽项（直接光 k = (roughness + 1)^2 / 8）。
+float GeometrySchlickGgx(float nDotX, float k)
+{
+    return nDotX / (nDotX * (1.0f - k) + k);
+}
+
+// Smith 联合几何遮蔽项 G(N, V, L) = G1(N·V) * G1(N·L)。
+float GeometrySmith(float nDotV, float nDotL, float k)
+{
+    return GeometrySchlickGgx(nDotV, k) * GeometrySchlickGgx(nDotL, k);
+}
+
+// Schlick 菲涅耳近似 F(H, V, F0)。
+glm::vec3 FresnelSchlick(float cosTheta, const glm::vec3& f0)
+{
+    return f0 + (glm::vec3(1.0f) - f0) * RenderCommon::Pow5(1.0f - cosTheta);
+}
+} // namespace
 
 void ShaderPass::GenerateShadowMaps(const std::vector<Light> &lights,
                                     const std::vector<ShadowCasterTriangle> &casterTriangles,
@@ -639,21 +672,26 @@ glm::vec3 ShaderPass::ShadeFragment(const Fragment& fragment, const std::vector<
     const Material* material = fragment.getMaterial();
     const glm::vec3 position = glm::vec3(fragment.getWorldPosition());
 
-    const auto [albedo, ambientColor, specularColor, emissive] = material
+    const auto [albedo, ambientColor, emissive] = material
         ? material->ComputeColors(fragment.getUv(), fragment.getUvLod())
-        : MaterialColors{fragment.getColor().getLinearColor(), glm::vec3(0.0f),
-                         glm::vec3(1.0f), glm::vec3(0.0f)};
-    const float metallic    = material ? material->GetMetallic() : 0.0f;
-    const float roughness   = material ? material->GetRoughness() : Material::DefaultIblRoughness;
-    const glm::vec3 normal  = glm::normalize(fragment.getWorldNormal());
-    const glm::vec3 viewDir = glm::normalize(cameraPosition - position);
+        : MaterialColors{fragment.getColor().getLinearColor(), glm::vec3(0.0f), glm::vec3(0.0f)};
+    const glm::vec3 baseColor = glm::clamp(albedo, 0.0f, 1.0f);
+    const glm::vec3 normal    = glm::normalize(fragment.getWorldNormal());
+    const glm::vec3 viewDir   = glm::normalize(cameraPosition - position);
+    const float metallic      = std::clamp(material ? material->GetMetallic() : Material::DefaultMetallic, 0.0f, 1.0f);
+    const float roughness     = std::clamp(material ? material->GetRoughness() : Material::DefaultRoughness, 0.0f, 1.0f);
 
-    // 环境光只加一次（不放在光源循环里）。
-    glm::vec3 diffuseTerm(0.0f);
-    glm::vec3 specularTerm(0.0f);
+    // 直接光 Cook-Torrance PBR 预计算项（GGX 法线分布 + Smith Schlick-GGX 几何项 + Schlick 菲涅耳）。
+    const float nDotV = std::max(glm::dot(normal, viewDir), 1e-4f);
+    const float directRoughness = std::max(roughness, RenderCommon::Material::MinRoughness);
+    const float alpha = directRoughness * directRoughness;
+    const float kDirect = (directRoughness + 1.0f) * (directRoughness + 1.0f) * 0.125f;
+    const glm::vec3 f0 = glm::mix(glm::vec3(RenderCommon::Environment::DielectricReflectance), baseColor, metallic);
+
+    // 直接光：遍历所有非区域光源，计算漫反射 + 镜面高光。
+    glm::vec3 directLight(0.0f);
     float directLightWeight = 0.0f;
     float changedLightWeight = 0.0f;
-    // TODO: 现在还是Bling-Phong，后续可以改成 Cook-Torrance 之类的 PBR 模型。
     for (std::size_t lightIndex = 0; lightIndex < lights.size(); ++lightIndex)
     {
         const Light& light = lights[lightIndex];
@@ -670,12 +708,13 @@ glm::vec3 ShaderPass::ShadeFragment(const Fragment& fragment, const std::vector<
         }
         else
         {
-            // 点光源 / 聚光灯：按位置差计算方向，并做 1/d 衰减
+            // 点光源 / 聚光灯：按位置差计算方向，并做物理平方反比 1/d^2 衰减
             // （聚光灯的锥形限制尚未实现，暂时按点光源处理）。
             const glm::vec3 toLight = glm::vec3(light.GetPosition()) - position;
-            const float distance = std::max(glm::length(toLight), 1e-4f);
+            const float distanceSquared = glm::dot(toLight, toLight);
+            const float distance = std::sqrt(std::max(distanceSquared, 1e-8f));
             lightDir = toLight / distance;
-            attenuation = light.getIntensity() / distance;
+            attenuation = light.getIntensity() / std::max(distanceSquared, 1e-4f);
         }
 
         const float nDotL = std::max(glm::dot(normal, lightDir), 0.0f);
@@ -707,16 +746,23 @@ glm::vec3 ShaderPass::ShadeFragment(const Fragment& fragment, const std::vector<
             }
         }
 
-        // 漫反射（乘性叠加到基色上，避免加法饱和成纯白）。
-        diffuseTerm += albedo * lightColor * (nDotL * attenuation * lightConfig.K_Diffuse * visibility);
+        // Cook-Torrance 微表面 BRDF：漫反射 (1 - F)(1 - metallic) * albedo / pi + 镜面 D * G * F / (4 (N·V)(N·L))。
+        const glm::vec3 halfSum = lightDir + viewDir;
+        const float halfLenSq = glm::dot(halfSum, halfSum);
+        const glm::vec3 halfVector = halfLenSq > 1e-8f ? halfSum * (1.0f / std::sqrt(halfLenSq)) : normal;
+        const float nDotH = std::max(glm::dot(normal, halfVector), 0.0f);
+        const float hDotV = std::clamp(glm::dot(halfVector, viewDir), 0.0f, 1.0f);
 
-        // Blinn-Phong 镜面反射（保持纯光源颜色，不乘 albedo，与旧管线及方案一致）。
-        glm::vec3 halfVector = glm::normalize(lightDir + viewDir);
+        const float ndf = DistributionGgx(nDotH, alpha);
+        const float geometry = GeometrySmith(nDotV, nDotL, kDirect);
+        const glm::vec3 fresnel = FresnelSchlick(hDotV, f0);
 
-        // Plane / Triangle 等纯顶点色物体没有 Material；它们仍可使用默认高光指数。
-        const float shininess = material ? material->GetShininess() : 64.0f;
-        const float specularFactor = std::pow(std::max(glm::dot(normal, halfVector), 0.0f), shininess);
-        specularTerm += specularColor * lightColor * (specularFactor * attenuation * lightConfig.K_Specular * visibility);
+        const glm::vec3 specular = (ndf * geometry * fresnel) / std::max(4.0f * nDotV * nDotL, 1e-6f);
+        const glm::vec3 kD = (glm::vec3(1.0f) - fresnel) * (1.0f - metallic);
+        const glm::vec3 diffuse = kD * baseColor * kInvPi;
+
+        const glm::vec3 radiance = lightColor * (attenuation * visibility);
+        directLight += (diffuse + specular) * radiance * nDotL;
     }
     if (shadowChange && directLightWeight > 0.0f)
     {
@@ -728,14 +774,15 @@ glm::vec3 ShaderPass::ShadeFragment(const Fragment& fragment, const std::vector<
     if constexpr (UseIbl)
     {
         ambientTerm = environment->Shade(normal, viewDir, roughness, ambientColor, metallic) * lightConfig.IblIntensity;
-    }else
+    }
+    else
     {
         ambientTerm = ambientColor * environmentTerm;
     }
-    glm::vec3 result = ambientTerm + diffuseTerm + specularTerm + emissive;
+    glm::vec3 result = ambientTerm + directLight + emissive;
     if (!rectangles.empty())
     {
-        result += Ltc::Evaluate(rectangles, position, normal, viewDir, albedo, roughness, metallic);
+        result += Ltc::Evaluate(rectangles, position, normal, viewDir, baseColor, roughness, metallic);
     }
     return result;
 }

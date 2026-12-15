@@ -81,8 +81,6 @@ namespace
             std::cout<<"material Name: "<<materialName<<std::endl;
             std::cout<<"Ambient: "<<material->GetAmbient().x<<","<<material->GetAmbient().y<<","<<material->GetAmbient().z<<std::endl;
             std::cout<<"Diffuse: "<<material->GetDiffuse().x<<","<<material->GetDiffuse().y<<","<<material->GetDiffuse().z<<std::endl;
-            std::cout<<"Specular: "<<material->GetSpecular().x<<","<<material->GetSpecular().y<<","<<material->GetSpecular().z<<std::endl;
-            std::cout<<"Shininess: "<<material->GetShininess()<<std::endl;
             std::cout<<"Roughness: "<<material->GetRoughness()<<", Metallic: "<<material->GetMetallic()<<std::endl;
             std::cout<<"-------------------------"<<std::endl;
         }
@@ -710,7 +708,7 @@ void World::BuildIblGridScene()
     std::cout << "World: IBL roughness grid " << WorldConfig::GRID_COLUMNS << " x " << WorldConfig::GRID_ROWS
               << ", roughness 0.00 -> 1.00 (left -> right), camera depth " << viewDepth << std::endl;
 
-    // 不添加任何直接光：球面完全由 IBL 照明，避免 Blinn-Phong 高光干扰对比。
+    // 不添加任何直接光：球面完全由 IBL 照明，避免直接光高光干扰对比。
     shadowCasterTriangles.reserve(objects.size() * 4096);
     ndcTriangles.reserve(shadowCasterTriangles.capacity());
 }

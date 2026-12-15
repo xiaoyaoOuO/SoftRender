@@ -21,18 +21,18 @@ struct MaterialColors
 {
     glm::vec3 albedo;
     glm::vec3 ambient;
-    glm::vec3 specular;
     glm::vec3 emissive;
 };
 
-// 渲染材质：漫反射色 Kd（可叠加贴图 map_Kd）、环境色 Ka、高光 Ks 与光泽度 Ns。
+// 渲染材质：基色 Kd（可叠加贴图 map_Kd）、环境色 Ka、自发光 Ke，以及 PBR 的粗糙度与金属度。
 // 贴图按“材质”绑定（不是按物体）：同一次模型加载里，不同材质可以各自持有不同贴图，
 // 也可以共享同一张（多个材质引用同一个 shared_ptr）。
 // 生命周期：贴图由材质以 shared_ptr 持有；VertexOut / Fragment 只保存非拥有指针。
 class Material
 {
 public:
-    static constexpr float DefaultIblRoughness = RenderCommon::Material::IblRoughness;
+    static constexpr float DefaultRoughness = RenderCommon::Material::DefaultRoughness;
+    static constexpr float DefaultMetallic = RenderCommon::Material::DefaultMetallic;
 
     Material() = default;
     explicit Material(const std::string& name);
@@ -42,9 +42,7 @@ public:
 
     const glm::vec3& GetAmbient() const { return ambient; }   // Ka
     const glm::vec3& GetDiffuse() const { return diffuse; }   // Kd
-    const glm::vec3& GetSpecular() const { return specular; } // Ks
     const glm::vec3& GetEmissive() const { return emissive; } // Ke
-    float GetShininess() const { return shininess; }          // Ns
     float GetRoughness() const { return Roughness; }
     float GetMetallic()  const { return Metallic; }
     AlphaMode GetAlphaMode() const { return alphaMode; }
@@ -53,9 +51,7 @@ public:
 
     void SetAmbient(const glm::vec3& newAmbient) { ambient = newAmbient; }
     void SetDiffuse(const glm::vec3& newDiffuse) { diffuse = newDiffuse; }
-    void SetSpecular(const glm::vec3& newSpecular) { specular = newSpecular; }
     void SetEmissive(const glm::vec3& newEmissive) { emissive = newEmissive; }
-    void SetShininess(float newShininess) { shininess = newShininess; }
     void SetRoughness(float roughness);
     void SetMetallic(float metallic);
     void SetAlphaMode(AlphaMode mode) { alphaMode = mode; }
@@ -81,8 +77,6 @@ public:
 
     // 漫反射基色 albedo
     glm::vec3 ComputeAlbedo(const glm::vec2& uv, float uvLod = 0.0f) const;
-    // 高光颜色 specularColor
-    glm::vec3 ComputeSpecular(const glm::vec2& uv, float uvLod = 0.0f) const;
     // 自发光颜色 emissiveColor
     glm::vec3 ComputeEmissive(const glm::vec2& uv, float uvLod = 0.0f) const;
     // 环境光颜色 ambientColor
@@ -96,11 +90,9 @@ private:
     std::string name;
     glm::vec3 ambient{1.0f, 1.0f, 1.0f};  // Ka
     glm::vec3 diffuse{1.0f, 1.0f, 1.0f};  // Kd
-    glm::vec3 specular{1.0f, 1.0f, 1.0f}; // Ks
     glm::vec3 emissive{0.0f, 0.0f, 0.0f}; // Ke
-    float shininess = 64.0f;               // Ns
-    float Roughness = DefaultIblRoughness; //粗糙度
-    float Metallic  = 1.0f;                //金属度
+    float Roughness = DefaultRoughness;   // 粗糙度
+    float Metallic  = DefaultMetallic;    // 金属度
     AlphaMode alphaMode = AlphaMode::Opaque;
     float opacity = 1.0f;
     float alphaCutoff = 0.5f;

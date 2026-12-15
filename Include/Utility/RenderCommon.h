@@ -45,7 +45,7 @@ namespace RenderCommon
         // direction 是光线的“传播方向”：从上往下、略向 +x/-z 偏，即从画面左前上方照过来。
         // 这样角色正面受光，阴影投在她的右后方地面上，不会被角色自己挡住。
         inline constexpr glm::vec3 SUN_LIGHT_DIRECTION(0.55f, -1.0f, -0.45f);
-        inline constexpr float SUN_LIGHT_INTENSITY = 1.0f;
+        inline constexpr float SUN_LIGHT_INTENSITY = 2.6f;
 
         // ---------------------------------------------------------------------
         // IBL 粗糙度球阵（--scene iblgrid）
@@ -178,14 +178,15 @@ namespace RenderCommon
 
     namespace Light
     {
-        inline constexpr float DiffuseCoefficient = 0.8f;
-        inline constexpr float SpecularCoefficient = 0.5f;
         inline constexpr float IblIntensity = 1.0f;
     }
 
     namespace Material
     {
-        inline constexpr float IblRoughness = 0.0f;
+        inline constexpr float DefaultRoughness = 0.5f;
+        inline constexpr float DefaultMetallic = 0.0f;
+        // 直接光 GGX 的粗糙度下限，防止 roughness = 0 时 alpha = 0 导致 NDF 出现 0/0。
+        inline constexpr float MinRoughness = 0.04f;
     }
 
     namespace Srgb

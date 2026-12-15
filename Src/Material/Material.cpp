@@ -13,13 +13,13 @@ Material::Material(const std::string& materialName)
 
 void Material::SetRoughness(float roughness)
 {
-    Roughness = std::isnan(roughness) ? DefaultIblRoughness : std::clamp(roughness, 0.0f, 1.0f);
+    Roughness = std::isnan(roughness) ? DefaultRoughness : std::clamp(roughness, 0.0f, 1.0f);
 }
 
 void Material::SetMetallic(float metallic)
 {
-    // 金属度约束在 [0, 1]：NaN / 越界值会让 IBL 的金属-电介质混合失去意义。
-    Metallic = std::isnan(metallic) ? 1.0f : std::clamp(metallic, 0.0f, 1.0f);
+    // 金属度约束在 [0, 1]：NaN / 越界值会让金属-电介质混合失去意义。
+    Metallic = std::isnan(metallic) ? DefaultMetallic : std::clamp(metallic, 0.0f, 1.0f);
 }
 
 void Material::SetOpacity(float value)
@@ -80,12 +80,6 @@ glm::vec3 Material::ComputeAmbient(const glm::vec2& uv, float uvLod) const
     return HasDiffuseTexture() ? ka * diffuseTexture->SampleLinear(uv, uvLod) : ka;
 }
 
-glm::vec3 Material::ComputeSpecular(const glm::vec2 &uv, float uvLod) const
-{
-    const glm::vec3 ks = glm::clamp(specular, 0.0f, 1.0f);
-    return HasDiffuseTexture() ? ks * diffuseTexture->SampleLinear(uv, uvLod) : ks;
-}
-
 glm::vec3 Material::ComputeEmissive(const glm::vec2 &uv, float uvLod) const
 {
     const glm::vec3 ke = glm::clamp(emissive, 0.0f, 1.0f);
@@ -100,14 +94,12 @@ MaterialColors Material::ComputeColors(const glm::vec2& uv, float uvLod) const
         return {
             diffuse * texel,
             ambient * texel,
-            specular * texel,
             emissive * texel
         };
     }
     return {
         diffuse,
         ambient,
-        specular,
         emissive
     };
 }

@@ -235,7 +235,7 @@ bool ResolveIndex(std::int32_t index, std::size_t count, std::size_t& resolved)
     return false;
 }
 
-// 读取 .mtl 材质库：newmtl / Ka / Kd / Ks / Ns / Pr / map_Kd，构造成 Material。
+// 读取 .mtl 材质库：newmtl / Ka / Kd / Ke / Pr / Pm / map_Kd / map_d / d / Tr，构造成 Material。
 // 同名材质重复定义时以最后一次为准（Blender 导出的 mary.mtl 里就有两个同名 "材质"），
 // 语义与修复前一致：后定义整体覆盖前一个定义。
 void LoadMaterialLibrary(const fs::path& mtlPath,
@@ -320,29 +320,22 @@ void LoadMaterialLibrary(const fs::path& mtlPath,
                 material->SetAmbient(value);
             }
         }
-        else if (HasKeyword(line, "Ks"))
-        {
-            glm::vec3 value(0.0f, 0.0f, 0.0f);
-            if (ParseVec3(line.substr(2), value))
-            {
-                material->SetSpecular(value);
-            }
-        }
-        else if (HasKeyword(line, "Ns"))
-        {
-            float value = 1.0f;
-            if (ParseFloat(line.substr(2), value))
-            {
-                material->SetShininess(value);
-            }
-        }
         else if (HasKeyword(line, "Pr"))
         {
-            // Pr 是 PBR 材质的粗糙度（0 = 镜面，1 = 完全模糊），IBL 用它选预过滤层。
-            float value = 0.0f;
+            // Pr 是 PBR 材质的粗糙度（0 = 镜面，1 = 完全粗糙）。
+            float value = Material::DefaultRoughness;
             if (ParseFloat(line.substr(2), value))
             {
                 material->SetRoughness(value);
+            }
+        }
+        else if (HasKeyword(line, "Pm"))
+        {
+            // Pm 是 PBR 材质的金属度（0 = 非金属，1 = 纯金属）。
+            float value = Material::DefaultMetallic;
+            if (ParseFloat(line.substr(2), value))
+            {
+                material->SetMetallic(value);
             }
         }
         else if (HasKeyword(line, "map_Kd"))

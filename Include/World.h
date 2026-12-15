@@ -69,8 +69,11 @@ public:
     bool SnapshotFailed() const;
 
     const std::vector<SceneObject>& GetObjects() const { return objects; }
+    Camera& GetCamera() { return camera; }
     const Camera& GetCamera() const { return camera; }
     const std::vector<Light>& GetLights() const { return lights; }
+    SceneKind GetSceneKind() const { return sceneKind; }
+    void SwitchScene(SceneKind kind);
     void AddRectangle();
     void UpdateLight(std::size_t index, const Light& light);
     void RemoveLight(std::size_t index);
@@ -144,6 +147,7 @@ private:
     
     std::unique_ptr<const Environment> environment;
     std::filesystem::path environmentDirectory = "off";
+    std::filesystem::path defaultEnvironmentDirectory = "assets/cubemap/GraceCathedral";
     IblMode iblMode = IblMode::Full;
     SkyBackground skyBackground;
 private:

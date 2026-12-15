@@ -138,7 +138,14 @@ bool World::Initialize(const ScreenConfig& config, const WorldSettings& settings
     std::string environmentDetails;
     environment.reset();
     skyBackground = {};
+    defaultEnvironmentDirectory = settings.environmentDirectory == "off"
+        ? std::filesystem::path(WorldSettings{}.environmentDirectory)
+        : std::filesystem::path(settings.environmentDirectory);
     LoadEnvironment(environmentDirectory, false, environmentDetails);
+    if (environmentDirectory != "off")
+    {
+        defaultEnvironmentDirectory = environmentDirectory;
+    }
 
     constexpr float period = 360.0f / WorldConfig::ROTATION_SPEED_DEGREES;
     elapsedTime = std::fmod(startTime, period);
@@ -237,8 +244,36 @@ bool World::SwitchSkybox(const std::filesystem::path& directory, std::string& de
     {
         return false;
     }
+    if (environmentDirectory != "off")
+    {
+        defaultEnvironmentDirectory = environmentDirectory;
+    }
     InvalidateTemporalHistory();
     return true;
+}
+
+void World::SwitchScene(SceneKind kind)
+{
+    sceneKind = kind;
+    std::string details;
+    if (kind == SceneKind::Ltc)
+    {
+        if (environmentDirectory != "off")
+        {
+            LoadEnvironment("off", false, details);
+        }
+    }
+    else if (environmentDirectory == "off")
+    {
+        LoadEnvironment(defaultEnvironmentDirectory, false, details);
+    }
+
+    const float aspectRatio = camera.GetAspectRatio();
+    camera = Camera();
+    camera.SetAspectRatio(aspectRatio);
+
+    BuildScene();
+    InvalidateTemporalHistory();
 }
 
 void World::SetAntiAliasingMode(AntiAliasingMode mode)
@@ -366,7 +401,7 @@ void World::Tick(float deltaTime)
     if (editor)
     {
         SDL_Texture* frameTexture = screen.BeginEditorFrame();
-        editor->Draw(*this, frameTexture, rasterizer.GetWidth(), rasterizer.GetHeight());
+        editor->Draw(*this, frameTexture, rasterizer.GetWidth(), rasterizer.GetHeight(), deltaTime);
     }
     ApplyPendingThreadCount();
 

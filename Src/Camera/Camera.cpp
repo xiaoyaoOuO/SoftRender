@@ -2,6 +2,9 @@
 #define GLM_ENABLE_EXPERIMENTAL
 
 #include "Camera/Camera.h"
+#include "Utility/RenderCommon.h"
+#include <algorithm>
+#include <cmath>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtx/euler_angles.hpp>
 
@@ -54,6 +57,33 @@ void Camera::SetRotation(const glm::vec3& newRotation)
 const glm::vec3& Camera::GetRotation() const
 {
     return rotation;
+}
+
+void Camera::Move(float forwardInput, float rightInput, float upInput, float distance)
+{
+    if (distance == 0.0f)
+    {
+        return;
+    }
+    const glm::mat3 orientation = GetViewToWorldRotation();
+    const glm::vec3 forward = -orientation[2];
+    const glm::vec3 right = orientation[0];
+    constexpr glm::vec3 worldUp(0.0f, 1.0f, 0.0f);
+
+    const glm::vec3 direction = forward * forwardInput + right * rightInput + worldUp * upInput;
+    const float lengthSquared = glm::dot(direction, direction);
+    if (lengthSquared > 1e-8f)
+    {
+        position += (direction / std::sqrt(lengthSquared)) * distance;
+    }
+}
+
+void Camera::Rotate(float yawDeltaDegrees, float pitchDeltaDegrees)
+{
+    rotation.y = std::remainder(rotation.y + yawDeltaDegrees, 360.0f);
+    rotation.x = std::clamp(rotation.x + pitchDeltaDegrees,
+                            -RenderCommon::Editor::CameraMaxPitchDegrees,
+                            RenderCommon::Editor::CameraMaxPitchDegrees);
 }
 
 void Camera::SetAspectRatio(float newAspectRatio)

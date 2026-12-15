@@ -29,6 +29,11 @@ public:
     void SetRotation(const glm::vec3& newRotation);
     const glm::vec3& GetRotation() const;
 
+    // 按相机局部前后/左右与世界竖直方向移动（合并后的方向会归一化）。
+    void Move(float forwardInput, float rightInput, float upInput, float distance);
+    // 增量调整偏航（yaw）与俯仰（pitch），单位为度；俯仰会被钳制在 [-89°, 89°]。
+    void Rotate(float yawDeltaDegrees, float pitchDeltaDegrees);
+
     void SetAspectRatio(float newAspectRatio);
     float GetAspectRatio() const;
 };

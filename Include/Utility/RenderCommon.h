@@ -202,6 +202,10 @@ namespace RenderCommon
     {
         inline constexpr glm::vec4 Accent{0.41f, 0.84f, 0.81f, 1.0f};
         inline constexpr glm::vec4 Muted{0.59f, 0.65f, 0.71f, 1.0f};
+        inline constexpr float CameraMoveSpeed = 5.0f;
+        inline constexpr float CameraFastMultiplier = 3.0f;
+        inline constexpr float CameraMouseSensitivity = 0.15f; // 度 / 像素
+        inline constexpr float CameraMaxPitchDegrees = 89.0f;
     }
 
     constexpr float Pow5(float x)

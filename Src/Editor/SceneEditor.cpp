@@ -32,6 +32,30 @@ constexpr ImVec4 Accent = ToImVec4(RenderCommon::Editor::Accent);
 constexpr ImVec4 Muted = ToImVec4(RenderCommon::Editor::Muted);
 constexpr auto PanelFlags = ImGuiChildFlags_Borders;
 
+struct ScenePreset
+{
+    SceneKind kind;
+    const char* label;
+};
+
+constexpr std::array<ScenePreset, 3> ScenePresets{{
+    {SceneKind::Character, "Character"},
+    {SceneKind::IblGrid, "IBL Grid"},
+    {SceneKind::Ltc, "LTC Area Light"},
+}};
+
+const char* ScenePresetLabel(SceneKind kind)
+{
+    for (const ScenePreset& preset : ScenePresets)
+    {
+        if (preset.kind == kind)
+        {
+            return preset.label;
+        }
+    }
+    return "Character";
+}
+
 void ConfigureStyle()
 {
     ImGui::StyleColorsDark();
@@ -227,13 +251,52 @@ void DrawLightOutlines(const World& world, std::optional<std::size_t> selectedLi
     draw->PopClipRect();
 }
 
-void DrawViewport(const World& world, bool showLights, std::optional<std::size_t> selectedLight,
-                  SDL_Texture* frameTexture, int width, int height, const ImVec2& panelSize)
+void UpdateCameraControls(World& world, bool viewportActive, bool viewportJustActivated, float deltaTime)
+{
+    const ImGuiIO& io = ImGui::GetIO();
+    Camera& camera = world.GetCamera();
+
+    if (viewportActive && !viewportJustActivated &&
+        (io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f))
+    {
+        camera.Rotate(-io.MouseDelta.x * RenderCommon::Editor::CameraMouseSensitivity,
+                      -io.MouseDelta.y * RenderCommon::Editor::CameraMouseSensitivity);
+    }
+
+    const bool allowKeyboard = !io.WantTextInput &&
+                               !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup) &&
+                               !io.KeyCtrl && !io.KeyAlt && !io.KeySuper &&
+                               (viewportActive || !ImGui::IsAnyItemActive());
+    if (!allowKeyboard || deltaTime <= 0.0f)
+    {
+        return;
+    }
+
+    const float forward = (ImGui::IsKeyDown(ImGuiKey_W) ? 1.0f : 0.0f) -
+                          (ImGui::IsKeyDown(ImGuiKey_S) ? 1.0f : 0.0f);
+    const float right = (ImGui::IsKeyDown(ImGuiKey_D) ? 1.0f : 0.0f) -
+                        (ImGui::IsKeyDown(ImGuiKey_A) ? 1.0f : 0.0f);
+    const float up = (ImGui::IsKeyDown(ImGuiKey_E) ? 1.0f : 0.0f) -
+                     (ImGui::IsKeyDown(ImGuiKey_Q) ? 1.0f : 0.0f);
+    if (forward != 0.0f || right != 0.0f || up != 0.0f)
+    {
+        float speed = RenderCommon::Editor::CameraMoveSpeed;
+        if (io.KeyShift)
+        {
+            speed *= RenderCommon::Editor::CameraFastMultiplier;
+        }
+        camera.Move(forward, right, up, speed * deltaTime);
+    }
+}
+
+void DrawViewport(World& world, bool showLights, std::optional<std::size_t> selectedLight,
+                  SDL_Texture* frameTexture, int width, int height, const ImVec2& panelSize,
+                  float deltaTime)
 {
     ImGui::BeginChild("Viewport", panelSize, PanelFlags, ImGuiWindowFlags_NoScrollbar);
     ImGui::TextUnformatted("Viewport");
     ImGui::SameLine();
-    ImGui::TextDisabled("%d x %d", width, height);
+    ImGui::TextDisabled("%d x %d  |  WASD/QE move, Shift fast, Drag look", width, height);
     ImGui::Separator();
 
     const ImVec2 available = ImGui::GetContentRegionAvail();
@@ -241,13 +304,30 @@ void DrawViewport(const World& world, bool showLights, std::optional<std::size_t
     ImGui::GetWindowDrawList()->AddRectFilled(
         origin, {origin.x + available.x, origin.y + available.y}, IM_COL32(9, 12, 16, 255));
     const float fit = std::min(available.x / width, available.y / height);
+    ImVec2 imageMin = origin;
+    ImVec2 imageSize(0.0f, 0.0f);
     if (fit > 0.0f)
     {
-        const ImVec2 size(width * fit, height * fit);
-        ImGui::SetCursorScreenPos({origin.x + (available.x - size.x) * 0.5f,
-                                   origin.y + (available.y - size.y) * 0.5f});
-        ImGui::Image(static_cast<ImTextureID>(reinterpret_cast<std::uintptr_t>(frameTexture)), size);
-        if (showLights) DrawLightOutlines(world, selectedLight, ImGui::GetItemRectMin(), size);
+        imageSize = {width * fit, height * fit};
+        imageMin = {origin.x + (available.x - imageSize.x) * 0.5f,
+                    origin.y + (available.y - imageSize.y) * 0.5f};
+        ImGui::GetWindowDrawList()->AddImage(
+            static_cast<ImTextureID>(reinterpret_cast<std::uintptr_t>(frameTexture)),
+            imageMin, {imageMin.x + imageSize.x, imageMin.y + imageSize.y});
+    }
+    bool viewportActive = false;
+    bool viewportJustActivated = false;
+    if (available.x > 0.0f && available.y > 0.0f)
+    {
+        ImGui::InvisibleButton("##viewport-canvas", available,
+                               ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
+        viewportActive = ImGui::IsItemActive();
+        viewportJustActivated = ImGui::IsItemActivated();
+    }
+    UpdateCameraControls(world, viewportActive, viewportJustActivated, deltaTime);
+    if (fit > 0.0f && showLights)
+    {
+        DrawLightOutlines(world, selectedLight, imageMin, imageSize);
     }
     ImGui::EndChild();
 }
@@ -305,18 +385,11 @@ SceneEditor::SceneEditor(const World& world)
     assets.Scan();
 }
 
-void SceneEditor::Draw(World& world, SDL_Texture* frameTexture, int renderWidth, int renderHeight)
+void SceneEditor::Draw(World& world, SDL_Texture* frameTexture, int renderWidth, int renderHeight, float deltaTime)
 {
     if (selectInitialObject)
     {
-        if (!world.GetObjects().empty())
-        {
-            SelectObject(world.GetObjects().front().object);
-        }
-        else if (!world.GetLights().empty())
-        {
-            SelectLight(0);
-        }
+        SelectInitialItem(world);
     }
     selectInitialObject = false;
     if (selectedLight && *selectedLight >= world.GetLights().size())
@@ -343,7 +416,8 @@ void SceneEditor::Draw(World& world, SDL_Texture* frameTexture, int renderWidth,
     DrawAssets(world);
     ImGui::EndChild();
     ImGui::SameLine();
-    DrawViewport(world, showLights, selectedLight, frameTexture, renderWidth, renderHeight, {available.x - leftWidth - rightWidth - 2 * gap, height});
+    DrawViewport(world, showLights, selectedLight, frameTexture, renderWidth, renderHeight,
+                 {available.x - leftWidth - rightWidth - 2 * gap, height}, deltaTime);
     ImGui::SameLine();
     ImGui::BeginChild("Inspector", {rightWidth, height}, PanelFlags);
     int aaMode = static_cast<int>(world.GetAntiAliasingMode());
@@ -399,6 +473,19 @@ void SceneEditor::DrawRenderThreads(World& world)
     }
 }
 
+void SceneEditor::SelectInitialItem(const World& world)
+{
+    SelectObject(nullptr);
+    if (!world.GetObjects().empty())
+    {
+        SelectObject(world.GetObjects().front().object);
+    }
+    else if (!world.GetLights().empty())
+    {
+        SelectLight(0);
+    }
+}
+
 void SceneEditor::SelectObject(const std::shared_ptr<Object>& object)
 {
     selectedLight.reset();
@@ -450,6 +537,29 @@ void SceneEditor::DrawObjects(World& world, float height)
         SetStatus("Rectangle light added.");
     }
     ImGui::Separator();
+
+    const SceneKind currentScene = world.GetSceneKind();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(Muted, "Preset");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    ImGui::BeginDisabled(modelLoad.valid());
+    if (ImGui::BeginCombo("##scene-preset", ScenePresetLabel(currentScene)))
+    {
+        for (const ScenePreset& preset : ScenePresets)
+        {
+            const bool selected = preset.kind == currentScene;
+            if (ImGui::Selectable(preset.label, selected) && !selected)
+            {
+                world.SwitchScene(preset.kind);
+                SelectInitialItem(world);
+                revealSelection = true;
+                SetStatus(std::string("Scene: ") + preset.label);
+            }
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::EndDisabled();
 
     ImGui::BeginChild("Object list", {0, -ImGui::GetFrameHeightWithSpacing()});
     ImGui::SeparatorText("Objects");

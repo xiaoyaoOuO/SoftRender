@@ -20,7 +20,7 @@ class SceneEditor
 {
 public:
     explicit SceneEditor(const World& world);
-    void Draw(World& world, SDL_Texture* frameTexture, int renderWidth, int renderHeight);
+    void Draw(World& world, SDL_Texture* frameTexture, int renderWidth, int renderHeight, float deltaTime);
 
 private:
     struct ModelLoadResult
@@ -29,6 +29,7 @@ private:
         std::string error;
     };
 
+    void SelectInitialItem(const World& world);
     void SelectObject(const std::shared_ptr<Object>& object);
     void SelectLight(std::optional<std::size_t> index);
     void DrawObjects(World& world, float height);

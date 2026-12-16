@@ -18,7 +18,10 @@ void main()
     // 按展开后的顶点出现次数加权。分组补偿求和，避免依赖移动设备的 FP64。
     for (uint i = lane; i < faceCount; i += FIT_GROUP) {
         Face f = faces[i];
-        if (!casts(f)) continue;
+        if (!casts(f))
+        {
+            continue;
+        }
         for (int j = 0; j < 3; ++j) {
             vec3 p = (instances[f.objectId].model * f.v[j].position).xyz;
             lo = min(lo,p);
@@ -43,14 +46,23 @@ void main()
         barrier();
     }
     uint index = shadowSlot*lightCount + pass.light;
-    if (lane == 0) maps[index].direction = vec4(0);
-    if (sums[0].z == 0 || !(length(pass.direction.xyz) > 0.5)) return;
+    if (lane == 0)
+    {
+        maps[index].direction = vec4(0);
+    }
+    if (sums[0].z == 0 || !(length(pass.direction.xyz) > 0.5))
+    {
+        return;
+    }
 
     vec2 centerXZ = sums[0].xy / sums[0].z;
     float radius2 = 0;
     for (uint i = lane; i < faceCount; i += FIT_GROUP) {
         Face f = faces[i];
-        if (!casts(f)) continue;
+        if (!casts(f))
+        {
+            continue;
+        }
         for (int j = 0; j < 3; ++j) {
             vec2 d = (instances[f.objectId].model * f.v[j].position).xz - centerXZ;
             radius2 = max(radius2,dot(d,d));
@@ -59,10 +71,16 @@ void main()
     radii[lane] = radius2;
     barrier();
     for (uint n = FIT_GROUP/2; n > 0; n >>= 1) {
-        if (lane < n) radii[lane] = max(radii[lane],radii[lane+n]);
+        if (lane < n)
+        {
+            radii[lane] = max(radii[lane],radii[lane+n]);
+        }
         barrier();
     }
-    if (lane != 0) return;
+    if (lane != 0)
+    {
+        return;
+    }
     vec3 direction = pass.direction.xyz;
     vec3 up = abs(direction.y) > 0.99 ? vec3(0,0,1) : vec3(0,1,0);
     vec3 x = normalize(cross(up,direction));
@@ -71,7 +89,10 @@ void main()
     float r = sqrt(radii[0]);
     float extent = max(r*length(x.xz) + halfHeight*abs(x.y),
                        r*length(y.xz) + halfHeight*abs(y.y));
-    if (!(extent > 1e-6)) return;
+    if (!(extent > 1e-6))
+    {
+        return;
+    }
 
     // 四周各留 14 纹素，把投影原点吸附到完整纹素。
     float texel = 2.0*extent / (SHADOW_SIZE - 28.0);

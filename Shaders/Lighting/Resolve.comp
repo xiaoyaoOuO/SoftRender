@@ -34,12 +34,24 @@ bool nextLayer(Bucket bucket, vec2 p, float limit, uint lastKey,
     for (uint i = 0; i < bucket.count; ++i) {
         uint key = candidate(bucket,i,true);
         Triangle t;
-        if (key == NONE || !covered(key,p,t)) continue;
+        if (key == NONE || !covered(key,p,t))
+        {
+            continue;
+        }
         float z = planeDepth(t);
-        if (z > limit || (z == limit && (lastKey == NONE || key >= lastKey))) continue;
-        if (z < depth || (z == depth && key < selected)) continue;
+        if (z > limit || (z == limit && (lastKey == NONE || key >= lastKey)))
+        {
+            continue;
+        }
+        if (z < depth || (z == depth && key < selected))
+        {
+            continue;
+        }
         float a = opacity(key,t);
-        if (a <= 0.0) continue;
+        if (a <= 0.0)
+        {
+            continue;
+        }
         selected = key;
         depth = z;
         alpha = a;
@@ -50,7 +62,10 @@ bool nextLayer(Bucket bucket, vec2 p, float limit, uint lastKey,
 void main()
 {
     uvec2 xy = gl_GlobalInvocationID.xy;
-    if (xy.x >= width || xy.y >= height) return;
+    if (xy.x >= width || xy.y >= height)
+    {
+        return;
+    }
     uint index = xy.y*width+xy.x;
     Pixel pixel = pixels[index];
     vec2 p = vec2(xy)+0.5;

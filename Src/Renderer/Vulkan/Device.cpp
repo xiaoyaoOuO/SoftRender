@@ -14,7 +14,9 @@
 void CheckVulkan(VkResult result, const char* operation)
 {
     if (result != VK_SUCCESS)
+    {
         throw std::runtime_error(std::string(operation) + " failed (VkResult " + std::to_string(result) + ")");
+    }
 }
 
 namespace
@@ -40,13 +42,19 @@ std::optional<uint32_t> SelectQueue(VkPhysicalDevice gpu, VkSurfaceKHR surface)
     {
         const auto flags = families[index].queueFlags;
         if (!(flags & VK_QUEUE_COMPUTE_BIT))
+        {
             continue;
+        }
         if (!surface)
+        {
             return index;
+        }
         VkBool32 present{};
         CheckVulkan(vkGetPhysicalDeviceSurfaceSupportKHR(gpu, index, surface, &present), "Query present support");
         if ((flags & VK_QUEUE_GRAPHICS_BIT) && present)
+        {
             return index;
+        }
     }
     return std::nullopt;
 }
@@ -66,16 +74,26 @@ void SelectDevice(Device& target)
         const char* reason = nullptr;
         const auto family = SelectQueue(gpu, target.surface);
         if (properties.apiVersion < VK_API_VERSION_1_1)
+        {
             reason = "Vulkan 1.1 required";
+        }
         else if (limits.maxPerStageDescriptorStorageBuffers < 14 || limits.maxDescriptorSetStorageBuffers < 14)
+        {
             reason = "14 storage buffers per compute stage and descriptor set required";
+        }
         else if (limits.maxComputeWorkGroupInvocations < 128 || limits.maxComputeWorkGroupSize[0] < 128 ||
                  limits.maxComputeWorkGroupSize[1] < 8)
+        {
             reason = "128-thread compute groups required";
+        }
         else if (target.surface && !SupportsSwapchain(gpu))
+        {
             reason = "VK_KHR_swapchain unavailable";
+        }
         else if (!family)
+        {
             reason = target.surface ? "no combined compute/graphics/present queue" : "no compute queue";
+        }
         if (reason)
         {
             std::cerr << properties.deviceName << ": " << reason << '\n';
@@ -86,10 +104,14 @@ void SelectDevice(Device& target)
         target.family = *family;
         selected = properties;
         if (properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU)
+        {
             break;
+        }
     }
     if (!target.physical)
+    {
         throw std::runtime_error("No compatible Vulkan device");
+    }
     std::cout << "Vulkan Compute: " << selected.deviceName << '\n';
 }
 } // namespace
@@ -98,10 +120,14 @@ void Device::Initialize(SDL_Window* window)
 {
     unsigned count = 0;
     if (window && !SDL_Vulkan_GetInstanceExtensions(window, &count, nullptr))
+    {
         throw std::runtime_error(SDL_GetError());
+    }
     std::vector<const char*> extensions(count);
     if (window && !SDL_Vulkan_GetInstanceExtensions(window, &count, extensions.data()))
+    {
         throw std::runtime_error(SDL_GetError());
+    }
 
     VkApplicationInfo app{};
     app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
@@ -158,18 +184,26 @@ Device::~Device()
         vkDestroyDevice(device, nullptr);
     }
     if (surface)
+    {
         vkDestroySurfaceKHR(instance, surface, nullptr);
+    }
     if (instance)
+    {
         vkDestroyInstance(instance, nullptr);
+    }
 }
 
 void Device::SetSurface(SDL_Window* window)
 {
     if (surface)
+    {
         vkDestroySurfaceKHR(instance, surface, nullptr);
+    }
     surface = VK_NULL_HANDLE;
     if (window && !SDL_Vulkan_CreateSurface(window, instance, &surface))
+    {
         throw std::runtime_error(SDL_GetError());
+    }
 }
 
 uint32_t Device::MemoryType(uint32_t mask, VkMemoryPropertyFlags flags) const
@@ -177,8 +211,12 @@ uint32_t Device::MemoryType(uint32_t mask, VkMemoryPropertyFlags flags) const
     VkPhysicalDeviceMemoryProperties memory{};
     vkGetPhysicalDeviceMemoryProperties(physical, &memory);
     for (uint32_t i = 0; i < memory.memoryTypeCount; ++i)
+    {
         if ((mask & (1u << i)) && (memory.memoryTypes[i].propertyFlags & flags) == flags)
+        {
             return i;
+        }
+    }
     throw std::runtime_error("No Vulkan memory type matches requested flags");
 }
 

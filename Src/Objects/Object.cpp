@@ -17,5 +17,7 @@ void Object::SetScale(const glm::vec3& value)
 {
     // 法线的逆转置和 TAA 重投影都需要可逆变换。过零时保留原来的符号。
     for (int axis = 0; axis < 3; ++axis)
+    {
         scale[axis] = value[axis] == 0.0f ? std::copysign(0.0001f, scale[axis]) : value[axis];
+    }
 }

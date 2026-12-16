@@ -31,20 +31,24 @@ vec4 sampleHistory(vec2 position, uint surface)
     ivec2 last = ivec2(width, height) - 1;
     if (!all(greaterThanEqual(position, vec2(-0.5))) ||
         !all(lessThanEqual(position, vec2(last) + 0.5)))
+    {
         return vec4(0);
+    }
 
     position = clamp(position, vec2(0), vec2(last));
     ivec2 first = ivec2(position);
     vec2 f = fract(position);
     vec4 value = vec4(0);
     for (int y = 0; y <= 1; ++y)
-    for (int x = 0; x <= 1; ++x)
     {
-        History tap = history[pixelIndex(min(first + ivec2(x, y), last))];
-        if (tap.surface == surface && (tap.flags & BlendAffected) == 0u)
+        for (int x = 0; x <= 1; ++x)
         {
-            vec2 w = mix(1.0 - f, f, vec2(x, y));
-            value += vec4(tap.color, 1) * (w.x * w.y);
+            History tap = history[pixelIndex(min(first + ivec2(x, y), last))];
+            if (tap.surface == surface && (tap.flags & BlendAffected) == 0u)
+            {
+                vec2 w = mix(1.0 - f, f, vec2(x, y));
+                value += vec4(tap.color, 1) * (w.x * w.y);
+            }
         }
     }
     return value;
@@ -58,7 +62,10 @@ float shadowChange(Pixel p)
 void main()
 {
     uvec2 id = gl_GlobalInvocationID.xy;
-    if (id.x >= width || id.y >= height) return;
+    if (id.x >= width || id.y >= height)
+    {
+        return;
+    }
 
     ivec2 p = ivec2(id);
     uint index = pixelIndex(p);
@@ -71,25 +78,33 @@ void main()
     vec4 reconstruction = vec4(0);
     float shadowSum = 0.0;
     for (int y = lo.y; y <= hi.y; ++y)
-    for (int x = lo.x; x <= hi.x; ++x)
     {
-        ivec2 q = ivec2(x, y);
-        Pixel tap = pixels[pixelIndex(q)];
-        // 轮廓借最近表面估计运动。阴影变化只累计中心接收面，避免跨物体传播。
-        if (tap.depth < next.depth)
+        for (int x = lo.x; x <= hi.x; ++x)
         {
-            next.depth = tap.depth;
-            next.surface = tap.surface;
-            guide = q;
+            ivec2 q = ivec2(x, y);
+            Pixel tap = pixels[pixelIndex(q)];
+            // 轮廓借最近表面估计运动。阴影变化只累计中心接收面，避免跨物体传播。
+            if (tap.depth < next.depth)
+            {
+                next.depth = tap.depth;
+                next.surface = tap.surface;
+                guide = q;
+            }
+            if ((tap.flags & 1u) != 0u)
+            {
+                next.flags = BlendAffected;
+            }
+            vec3 color = decodeColor(tap.color);
+            vec2 w = max(1.0 - abs(vec2(q - p) - jitter), vec2(0));
+            float weight = w.x * w.y;
+            reconstruction += vec4(color, 1) * weight;
+            sum += color;
+            squaredSum += color * color;
+            if (tap.surface == center.surface)
+            {
+                shadowSum += shadowChange(tap) * weight;
+            }
         }
-        if ((tap.flags & 1u) != 0u) next.flags = BlendAffected;
-        vec3 color = decodeColor(tap.color);
-        vec2 w = max(1.0 - abs(vec2(q - p) - jitter), vec2(0));
-        float weight = w.x * w.y;
-        reconstruction += vec4(color, 1) * weight;
-        sum += color;
-        squaredSum += color * color;
-        if (tap.surface == center.surface) shadowSum += shadowChange(tap) * weight;
     }
 
     if (next.surface == 0u && next.flags == 0u)

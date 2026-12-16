@@ -22,9 +22,15 @@ vec2 endpoint(ivec2 p, ivec2 across, ivec2 stepDir, float edge, float threshold)
     for (int i = 1; i <= 8; ++i)
     {
         ivec2 q = p + i * stepDir;
-        if (any(greaterThanEqual(uvec2(q), uvec2(width, height)))) break;
+        if (any(greaterThanEqual(uvec2(q), uvec2(width, height))))
+        {
+            break;
+        }
         float delta = 0.5 * (luma(q) + luma(q + across)) - edge;
-        if (abs(delta) >= threshold) return vec2(i, delta);
+        if (abs(delta) >= threshold)
+        {
+            return vec2(i, delta);
+        }
     }
     return vec2(0);
 }
@@ -38,7 +44,10 @@ vec3 filterEdge(ivec2 p)
     float low = min(m, min(min(n, s), min(w, e)));
     float high = max(m, max(max(n, s), max(w, e)));
     float contrast = high - low;
-    if (contrast < max(10.0, high * 0.125)) return rgb8(p);
+    if (contrast < max(10.0, high * 0.125))
+    {
+        return rgb8(p);
+    }
 
     float nw = luma(p - dy - dx), ne = luma(p - dy + dx);
     float sw = luma(p + dy - dx), se = luma(p + dy + dx);
@@ -63,7 +72,9 @@ vec3 filterEdge(ivec2 p)
         vec2 b = endpoint(p, across,  axis, edge, gradient * 0.25);
         vec2 nearest = a.x < b.x ? a : b;
         if (nearest.x > 0.0 && a.x != b.x && (nearest.y < 0.0) != (m < edge))
+        {
             offset = 0.5 - nearest.x / (a.x + b.x);
+        }
     }
     float neighborhood = (2.0 * (n + s + w + e) + nw + ne + sw + se) / 12.0;
     float subpixel = smoothstep(0.0, 1.0, abs(neighborhood - m) / contrast);
@@ -75,7 +86,10 @@ vec3 filterEdge(ivec2 p)
 void main()
 {
     uvec2 p = gl_GlobalInvocationID.xy;
-    if (p.x >= width || p.y >= height) return;
+    if (p.x >= width || p.y >= height)
+    {
+        return;
+    }
 
     uint index = p.y * width + p.x;
     uint original = pixels[index].color;

@@ -25,11 +25,15 @@ VkFormat SelectFormat(Device& gpu, bool editor)
     {
         if (colorSpace != VK_COLOR_SPACE_SRGB_NONLINEAR_KHR ||
             (format != VK_FORMAT_B8G8R8A8_UNORM && format != sceneFormat))
+        {
             continue;
+        }
         VkFormatProperties properties{};
         vkGetPhysicalDeviceFormatProperties(gpu.physical, format, &properties);
         if (editor || (properties.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT))
+        {
             return format;
+        }
     }
     throw std::runtime_error("No compatible UNORM RGBA8/BGRA8 surface");
 }
@@ -84,7 +88,9 @@ void Presenter::CreateSceneImage()
         (editor ? VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT
                 : VK_FORMAT_FEATURE_BLIT_SRC_BIT);
     if ((format.optimalTilingFeatures & required) != required)
+    {
         throw std::runtime_error("Unsupported RGBA8 viewport texture");
+    }
 
     VkImageCreateInfo image{};
     image.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
@@ -107,7 +113,9 @@ void Presenter::CreateSceneImage()
     CheckVulkan(vkBindImageMemory(gpu.device, scene, memory, 0), "Bind viewport memory");
 
     if (!editor)
+    {
         return;
+    }
     CreateView(gpu.device, scene, sceneFormat, view);
     VkSamplerCreateInfo sample{};
     sample.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
@@ -156,7 +164,9 @@ void Presenter::CreateEditorPass(VkFormat format)
     info.ImageCount = static_cast<uint32_t>(targets.size());
     info.CheckVkResultFn = [](VkResult r) { CheckVulkan(r, "ImGui Vulkan"); };
     if (!ImGui_ImplVulkan_Init(&info))
+    {
         throw std::runtime_error("Cannot initialize ImGui Vulkan renderer");
+    }
     texture = ImGui_ImplVulkan_AddTexture(sampler, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 }
 
@@ -165,7 +175,9 @@ void Presenter::DestroySwapchain()
     if (editor && ImGui::GetIO().BackendRendererUserData)
     {
         if (texture)
+        {
             ImGui_ImplVulkan_RemoveTexture(texture);
+        }
         texture = VK_NULL_HANDLE;
         ImGui_ImplVulkan_Shutdown();
     }
@@ -197,9 +209,13 @@ bool Presenter::Rebuild(int width, int height)
     CheckVulkan(vkDeviceWaitIdle(gpu.device), "Wait before resizing");
     DestroySwapchain();
     if (!gpu.surface)
+    {
         gpu.SetSurface(window);
+    }
     if (!scene)
+    {
         CreateSceneImage();
+    }
 
     VkSurfaceCapabilitiesKHR caps{};
     const auto status = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(gpu.physical, gpu.surface, &caps);
@@ -216,7 +232,9 @@ bool Presenter::Rebuild(int width, int height)
         extent.height = std::clamp(uint32_t(height), caps.minImageExtent.height, caps.maxImageExtent.height);
     }
     if (!extent.width || !extent.height)
+    {
         return false;
+    }
 
     VkSwapchainCreateInfoKHR create{};
     create.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
@@ -235,7 +253,9 @@ bool Presenter::Rebuild(int width, int height)
     create.presentMode = VK_PRESENT_MODE_FIFO_KHR;
     create.clipped = VK_TRUE;
     if (!(caps.supportedUsageFlags & create.imageUsage) || (caps.maxImageCount && caps.maxImageCount < 2))
+    {
         throw std::runtime_error("Surface cannot display the selected output");
+    }
     CheckVulkan(vkCreateSwapchainKHR(gpu.device, &create, nullptr, &swapchain), "Create swapchain");
 
     uint32_t count{};
@@ -244,7 +264,9 @@ bool Presenter::Rebuild(int width, int height)
     CheckVulkan(vkGetSwapchainImagesKHR(gpu.device, swapchain, &count, images.data()), "Query swapchain images");
     targets.resize(count);
     if (editor)
+    {
         CreateEditorPass(create.imageFormat);
+    }
 
     VkSemaphoreCreateInfo semaphore{};
     semaphore.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
@@ -256,7 +278,9 @@ bool Presenter::Rebuild(int width, int height)
         // 呈现信号量与交换链图像一一对应，再次取得该图像后才能复用。
         CheckVulkan(vkCreateSemaphore(gpu.device, &semaphore, nullptr, &frame.complete), "Create present semaphore");
         if (!editor)
+        {
             continue;
+        }
         CreateView(gpu.device, frame.image, create.imageFormat, frame.view);
         VkFramebufferCreateInfo framebuffer{};
         framebuffer.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
@@ -278,10 +302,14 @@ bool Presenter::Acquire()
     int width{}, height{};
     SDL_Vulkan_GetDrawableSize(window, &width, &height);
     if (width <= 0 || height <= 0 || (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED))
+    {
         return false;
+    }
     gpu.Wait();
     if ((rebuild || uint32_t(width) != drawable.width || uint32_t(height) != drawable.height) && !Rebuild(width, height))
+    {
         return false;
+    }
 
     const auto result = vkAcquireNextImageKHR(gpu.device, swapchain, 100'000'000, acquired, VK_NULL_HANDLE, &current);
     switch (result)
@@ -359,9 +387,13 @@ bool Presenter::Present(VkCommandBuffer command, VkBuffer pixels)
     vkCmdCopyBufferToImage(command, pixels, scene, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
     const Target& target = targets[current];
     if (editor)
+    {
         DrawEditor(command, target);
+    }
     else
+    {
         BlitScene(command, target.image);
+    }
 
     gpu.Submit(acquired, target.complete);
     VkPresentInfoKHR info{};

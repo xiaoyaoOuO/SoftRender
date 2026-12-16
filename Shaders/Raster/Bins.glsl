@@ -29,7 +29,10 @@ void visitTiles(uint face, bool fill, uint lane, uint stride)
         vec2 a = polygons[face].screen[0].xy;
         vec2 b = polygons[face].screen[i-1].xy;
         vec2 c = polygons[face].screen[i].xy;
-        if (abs(edge(a,b,c)) < 1e-6) continue;
+        if (abs(edge(a,b,c)) < 1e-6)
+        {
+            continue;
+        }
         uvec4 box = tileBounds(a,b,c);
         for (uint y = box.y; y <= box.w; ++y) {
             for (uint x = box.x+lane; x <= box.z; x += stride) {

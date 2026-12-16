@@ -18,10 +18,16 @@ float slope(vec2 a, vec2 b)
 void main()
 {
     uint id = gl_GlobalInvocationID.x;
-    if (id >= faceCount) return;
+    if (id >= faceCount)
+    {
+        return;
+    }
     Face face = faces[id];
     ShadowMap m = maps[shadowSlot*lightCount+pass.light];
-    if (m.direction.w == 0.0 || !casts(face)) return;
+    if (m.direction.w == 0.0 || !casts(face))
+    {
+        return;
+    }
     vec2 p[3];
     vec3 z;
     for (int j = 0; j < 3; ++j) {
@@ -31,7 +37,10 @@ void main()
     }
     vec2 e1 = p[1]-p[0], e2 = p[2]-p[0];
     float area = edge(p[0],p[1],p[2]);
-    if (abs(area) < 1e-6) return;
+    if (abs(area) < 1e-6)
+    {
+        return;
+    }
     vec2 dx = vec2(e2.y,-e1.y)/area;
     vec2 dy = vec2(-e2.x,e1.x)/area;
     vec2 dz = vec2(dot(z.yz-z.x,dx),dot(z.yz-z.x,dy));
@@ -55,9 +64,15 @@ void main()
             vec2 q = vec2(x+0.5,line);
             if (mask) {
                 if (!ownsEdge(p[0],p[1],q,area<0) || !ownsEdge(p[1],p[2],q,area<0) ||
-                    !ownsEdge(p[2],p[0],q,area<0)) continue;
+                    !ownsEdge(p[2],p[0],q,area<0))
+                {
+                    continue;
+                }
                 vec2 st = uv0 + (q.x-p[0].x)*(uv*dx) + (q.y-p[0].y)*(uv*dy);
-                if (sampleAlpha(face.materialId,st,uv*dx,uv*dy) < alphaCutoff(face.materialId)) continue;
+                if (sampleAlpha(face.materialId,st,uv*dx,uv*dy) < alphaCutoff(face.materialId))
+                {
+                    continue;
+                }
             }
             float d = z.x + dot(dz,q-p[0]);
             uint value = uint(clamp(d*m.quantize.x+m.quantize.y+0.5,0.0,65534.0));

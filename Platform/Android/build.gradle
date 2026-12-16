@@ -59,8 +59,9 @@ def packRuntime = tasks.register('packRuntime', Sync) {
         from(new File(projectRoot, 'third_party/imgui/LICENSE.txt')) { rename { 'ImGui.txt' } }
     }
     doFirst {
-        if (!sdlJava.isDirectory() || !new File(glm, 'glm/glm.hpp').isFile())
+        if (!sdlJava.isDirectory() || !new File(glm, 'glm/glm.hpp').isFile()) {
             throw new GradleException('SDL2 / GLM sources missing. See Platform/Android/README.md')
+        }
     }
     doLast {
         def root = destinationDir.toPath()
@@ -73,7 +74,9 @@ def packRuntime = tasks.register('packRuntime', Sync) {
             "assets/cubemap/GraceCathedral/${it}.jpg".toString()
         }
         required.each {
-            if (!paths.contains(it)) throw new GradleException("Missing preset asset: $it")
+            if (!paths.contains(it)) {
+                throw new GradleException("Missing preset asset: $it")
+            }
         }
         def digest = MessageDigest.getInstance('SHA-256')
         def chunk = new byte[65536]
@@ -81,7 +84,9 @@ def packRuntime = tasks.register('packRuntime', Sync) {
             digest.update(path.getBytes('UTF-8'))
             new File(destinationDir, path).withInputStream { input ->
                 int size
-                while ((size = input.read(chunk)) != -1) digest.update(chunk, 0, size)
+                while ((size = input.read(chunk)) != -1) {
+                    digest.update(chunk, 0, size)
+                }
             }
         }
         new File(destinationDir, 'runtime.index').setText(

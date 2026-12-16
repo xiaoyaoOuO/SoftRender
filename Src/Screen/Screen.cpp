@@ -32,11 +32,15 @@ void ConfigureEditorFonts(ImGuiIO& io)
         const std::string segoe = fonts + "segoeui.ttf";
         const std::string yahei = fonts + "msyh.ttc";
         if (std::ifstream(segoe))
+        {
             io.Fonts->AddFontFromFileTTF(segoe.c_str(), 16.0f);
+        }
         if (std::ifstream(yahei))
         {
             if (io.Fonts->Fonts.empty())
+            {
                 io.Fonts->AddFontDefault();
+            }
             ImFontConfig config;
             config.MergeMode = true;
             io.Fonts->AddFontFromFileTTF(yahei.c_str(), 16.0f, &config,
@@ -45,7 +49,9 @@ void ConfigureEditorFonts(ImGuiIO& io)
     }
 #elif defined(__ANDROID__)
     if (std::ifstream("/system/fonts/Roboto-Regular.ttf"))
+    {
         io.Fonts->AddFontFromFileTTF("/system/fonts/Roboto-Regular.ttf", 16.0f);
+    }
     if (std::ifstream("/system/fonts/NotoSansCJK-Regular.ttc"))
     {
         ImFontConfig config;
@@ -75,7 +81,9 @@ struct Window
         SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "1");
 #endif
         if (SDL_Init(SDL_INIT_VIDEO) != 0)
+        {
             throw std::runtime_error(SDL_GetError());
+        }
         started = true;
 #ifdef __ANDROID__
         PrepareAndroidAssets();
@@ -85,9 +93,13 @@ struct Window
                                   editor ? 1440 : config.width, editor ? 810 : config.height,
                                   SDL_WINDOW_RESIZABLE | SDL_WINDOW_VULKAN);
         if (!handle)
+        {
             throw std::runtime_error(SDL_GetError());
+        }
         if (!editor)
+        {
             return;
+        }
 
         IMGUI_CHECKVERSION();
         ImGui::CreateContext();
@@ -103,7 +115,9 @@ struct Window
 #endif
         ConfigureEditorFonts(io);
         if (!ImGui_ImplSDL2_InitForVulkan(handle))
+        {
             throw std::runtime_error("Cannot initialize ImGui SDL2 backend");
+        }
     }
 
     ~Window()
@@ -111,13 +125,19 @@ struct Window
         if (editor && ImGui::GetCurrentContext())
         {
             if (ImGui::GetIO().BackendPlatformUserData)
+            {
                 ImGui_ImplSDL2_Shutdown();
+            }
             ImGui::DestroyContext();
         }
         if (handle)
+        {
             SDL_DestroyWindow(handle);
+        }
         if (started)
+        {
             SDL_Quit();
+        }
     }
 };
 } // namespace
@@ -133,7 +153,9 @@ struct Screen::Session
     ~Session()
     {
         if (gpu.device)
+        {
             vkDeviceWaitIdle(gpu.device);
+        }
     }
 };
 
@@ -146,13 +168,17 @@ bool Screen::Initialize(const ScreenConfig& options)
     shouldClose = snapshotFailed = false;
     config = options;
     if (config.width <= 0 || config.height <= 0)
+    {
         return false;
+    }
 
     try
     {
         auto next = std::make_unique<Session>();
         if (!config.headless)
+        {
             next->window.Open(config);
+        }
         next->gpu.Initialize(next->window.handle);
         next->renderer = std::make_unique<VulkanRenderer>(next->gpu);
         if (!config.headless)
@@ -176,15 +202,21 @@ bool Screen::Initialize(const ScreenConfig& options)
 bool Screen::PollEvents()
 {
     if (!session || shouldClose)
+    {
         return false;
+    }
     if (!session->presenter)
+    {
         return true;
+    }
     auto& window = session->window;
     SDL_Event event{};
     while (SDL_PollEvent(&event))
     {
         if (window.editor)
+        {
             ImGui_ImplSDL2_ProcessEvent(&event);
+        }
         switch (event.type)
         {
         case SDL_QUIT:
@@ -193,13 +225,17 @@ bool Screen::PollEvents()
             break;
         case SDL_WINDOWEVENT:
             if (event.window.event == SDL_WINDOWEVENT_CLOSE)
+            {
                 shouldClose = true;
+            }
             break;
         case SDL_KEYDOWN:
             if (event.key.keysym.scancode == SDL_SCANCODE_ESCAPE &&
                 (!window.editor || (!ImGui::GetIO().WantTextInput &&
                  !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup))))
+            {
                 shouldClose = true;
+            }
             break;
         case SDL_APP_WILLENTERBACKGROUND:
             window.paused = true;
@@ -212,7 +248,9 @@ bool Screen::PollEvents()
         case SDL_FINGERMOTION:
             // SDL 生成的鼠标事件负责点按和拖动，仅在没有控件接管手势时滚动面板。
             if (window.editor && !ImGui::IsAnyItemActive())
+            {
                 ImGui::GetIO().AddMouseWheelEvent(0.0f, event.tfinger.dy * 12.0f);
+            }
             break;
 #endif
         default:
@@ -220,15 +258,21 @@ bool Screen::PollEvents()
         }
     }
     if (shouldClose)
+    {
         return false;
+    }
 #ifdef __ANDROID__
     // Android 可能在两次事件轮询之间单独替换 Surface，等原生窗口就绪后再重建。
     SDL_SysWMinfo info{};
     SDL_VERSION(&info.version);
     if (!SDL_GetWindowWMInfo(window.handle, &info))
+    {
         throw std::runtime_error(SDL_GetError());
+    }
     if (session->gpu.surface && window.nativeWindow && window.nativeWindow != info.info.android.window)
+    {
         session->presenter->Suspend();
+    }
     window.nativeWindow = info.info.android.window;
     if (!window.nativeWindow)
     {
@@ -247,7 +291,9 @@ bool Screen::PollEvents()
 std::uint64_t Screen::BeginEditorFrame()
 {
     if (!session->window.editor)
+    {
         return 0;
+    }
     ImGui_ImplVulkan_NewFrame();
     ImGui_ImplSDL2_NewFrame();
     ImGui::NewFrame();
@@ -255,9 +301,13 @@ std::uint64_t Screen::BeginEditorFrame()
     if (ImGui::GetIO().WantTextInput != bool(SDL_IsTextInputActive()))
     {
         if (ImGui::GetIO().WantTextInput)
+        {
             SDL_StartTextInput();
+        }
         else
+        {
             SDL_StopTextInput();
+        }
     }
 #endif
     return session->presenter->Texture();
@@ -266,19 +316,27 @@ std::uint64_t Screen::BeginEditorFrame()
 bool Screen::Present(const FrameInput& frame)
 {
     if (frame.width != uint32_t(config.width) || frame.height != uint32_t(config.height))
+    {
         throw std::runtime_error("Scene and viewport dimensions differ");
+    }
     if (session->window.editor)
+    {
         ImGui::Render();
+    }
 
     Device& gpu = session->gpu;
     const auto command = gpu.Begin();
     const auto pixels = session->renderer->Record(command, frame);
     Snapshot snapshot(gpu);
     if (!config.snapshotPath.empty())
+    {
         snapshot.Record(command, pixels, {frame.width, frame.height});
+    }
 
     if (!session->presenter)
+    {
         gpu.Submit();
+    }
     else if (!session->presenter->Present(command, pixels))
     {
         session->renderer->ResetHistory();
@@ -291,9 +349,13 @@ bool Screen::Present(const FrameInput& frame)
         shouldClose = true;
         snapshotFailed = !snapshot.Save(config.snapshotPath);
         if (snapshotFailed)
+        {
             std::cerr << "Screen: failed to save snapshot to '" << config.snapshotPath << "'\n";
+        }
         else
+        {
             std::cout << "Saved snapshot to " << config.snapshotPath << '\n';
+        }
     }
     return true;
 }
@@ -301,7 +363,9 @@ bool Screen::Present(const FrameInput& frame)
 void Screen::SetWindowTitle(const std::string& title)
 {
     if (!session || !session->window.handle || title == config.title)
+    {
         return;
+    }
     SDL_SetWindowTitle(session->window.handle, title.c_str());
     config.title = title;
 }

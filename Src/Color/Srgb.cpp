@@ -25,7 +25,9 @@ const Srgb::Tables Srgb::tables = []
     {
         const float linear = static_cast<float>(i) / EncodeSteps;
         while (linear >= result.thresholds[code])
+        {
             ++code;
+        }
         result.bins[i] = code;
     }
     return result;

@@ -12,7 +12,9 @@ bool Application::Initialize(const ScreenConfig& config, const WorldSettings& se
 {
     editor.reset();
     if (!screen.Initialize(config))
+    {
         return false;
+    }
 
     title = config.title;
     elapsedTime = std::fmod(startTime, Config::TIME_PERIOD_SECONDS);
@@ -20,7 +22,9 @@ bool Application::Initialize(const ScreenConfig& config, const WorldSettings& se
     windowFrames = 0;
     world.Initialize(settings, static_cast<float>(screen.GetWidth()) / screen.GetHeight());
     if (!config.headless && config.snapshotPath.empty())
+    {
         editor = std::make_unique<SceneEditor>();
+    }
     return true;
 }
 
@@ -44,27 +48,37 @@ int Application::Run()
 void Application::Tick(float deltaTime)
 {
     if (!screen.PollEvents())
+    {
         return;
+    }
 
     elapsedTime += deltaTime;
     const int width = screen.GetWidth();
     const int height = screen.GetHeight();
     if (editor)
+    {
         editor->Draw(world, screen.BeginEditorFrame(), width, height, deltaTime);
+    }
 
     // 编辑完成后才提取当前帧。交换链重建等原因跳过提交时保留历史失效标记。
     if (screen.Present(world.BuildFrameInput(width, height)))
+    {
         world.FrameSubmitted();
+    }
 }
 
 void Application::UpdateFrameStatistics(float frameSeconds)
 {
     if (frameSeconds <= 0.0f)
+    {
         return;
+    }
     windowSeconds += frameSeconds;
     ++windowFrames;
     if (windowSeconds < Config::FPS_STATISTICS_WINDOW_SECONDS)
+    {
         return;
+    }
 
     char statistics[64];
     std::snprintf(statistics, sizeof(statistics), " | FPS %.1f  %.1f ms",

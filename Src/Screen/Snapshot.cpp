@@ -10,7 +10,9 @@ Snapshot::~Snapshot()
     {
         vkDeviceWaitIdle(gpu.device);
         if (pixels)
+        {
             vkUnmapMemory(gpu.device, memory);
+        }
         vkDestroyBuffer(gpu.device, buffer, nullptr);
         vkFreeMemory(gpu.device, memory, nullptr);
     }

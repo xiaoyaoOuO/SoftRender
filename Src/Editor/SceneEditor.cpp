@@ -217,21 +217,32 @@ void DrawLightOutlines(const World& world, std::optional<std::size_t> selectedLi
     };
     const auto line = [&](glm::dvec3 from, glm::dvec3 to, ImU32 color, float thickness) {
         const auto a = vp * glm::vec4(from, 1), b = vp * glm::vec4(to, 1);
-        if (a.w > 0 && b.w > 0) draw->AddLine(project(a), project(b), color, thickness);
+        if (a.w > 0 && b.w > 0)
+        {
+            draw->AddLine(project(a), project(b), color, thickness);
+        }
     };
     const auto& lights = world.GetLights();
     for (std::size_t i = 0; i < lights.size(); ++i)
     {
         const auto r = Ltc::Prepare(lights[i]);
-        if (!r.active) continue;
+        if (!r.active)
+        {
+            continue;
+        }
         const bool isSelected = selectedLight && *selectedLight == i;
         const float thickness = isSelected ? 3.0f : 2.0f;
         const ImU32 borderColor = isSelected ? IM_COL32(255, 232, 128, 255) : IM_COL32(255, 211, 97, 210);
         for (int corner = 0; corner < 4; ++corner)
+        {
             line(r.corners[corner], r.corners[(corner+1)%4], borderColor, thickness);
+        }
         const auto offset = r.normal * glm::length(r.w);
         line(r.center, r.center + offset, IM_COL32(88,240,218,255), thickness);
-        if (r.twoSided) line(r.center, r.center - offset, IM_COL32(88,240,218,255), thickness);
+        if (r.twoSided)
+        {
+            line(r.center, r.center - offset, IM_COL32(88,240,218,255), thickness);
+        }
     }
     draw->PopClipRect();
 }
@@ -296,10 +307,19 @@ void DrawTouchMovement(Camera& camera, float deltaTime)
         }
         ImGui::SameLine();
     }
-    if (fast) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+    if (fast)
+    {
+        ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+    }
     const bool toggle = ImGui::Button("3x", size);
-    if (fast) ImGui::PopStyleColor();
-    if (toggle) ImGui::GetStateStorage()->SetBool(fastId, !fast);
+    if (fast)
+    {
+        ImGui::PopStyleColor();
+    }
+    if (toggle)
+    {
+        ImGui::GetStateStorage()->SetBool(fastId, !fast);
+    }
 }
 #endif
 

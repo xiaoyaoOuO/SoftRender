@@ -25,10 +25,16 @@ vec4 transform(mat4 m, vec4 p)
 void main()
 {
     uint id = gl_GlobalInvocationID.x;
-    if (id >= faceCount) return;
+    if (id >= faceCount)
+    {
+        return;
+    }
     polygons[id].count = 0;
     Face face = faces[id];
-    if (skipMaterial(face.materialId)) return;
+    if (skipMaterial(face.materialId))
+    {
+        return;
+    }
     uint mode = alphaMode(face.materialId);
     mat4 model = instances[face.objectId].model;
 
@@ -45,7 +51,10 @@ void main()
             Corner prev = poly[i], cur = poly[(i+1)%n];
             float d0 = distanceToPlane(prev.clip, plane);
             float d1 = distanceToPlane(cur.clip, plane);
-            if (d0 >= 0.0) nextPoly[count++] = prev;
+            if (d0 >= 0.0)
+            {
+                nextPoly[count++] = prev;
+            }
             // 恰在平面上的端点只写一次，保证三角形最多展开为九边形。
             if ((d0 < 0.0 && d1 > 0.0) || (d0 > 0.0 && d1 < 0.0)) {
                 bool forward = d0 > 0.0 || mode == 0;
@@ -57,16 +66,28 @@ void main()
                 nextPoly[count++] = Corner(clip,basis);
             }
         }
-        if (count < 3) return;
+        if (count < 3)
+        {
+            return;
+        }
         n = count;
-        for (int i = 0; i < n; ++i) poly[i] = nextPoly[i];
+        for (int i = 0; i < n; ++i)
+        {
+            poly[i] = nextPoly[i];
+        }
     }
     for (int i = 0; i < n; ++i) {
-        if (!(poly[i].clip.w > 0.0)) return;
+        if (!(poly[i].clip.w > 0.0))
+        {
+            return;
+        }
         float w = poly[i].clip.w;
         float iw = quotient(1.0,w);
         precise vec3 ndc = poly[i].clip.xyz * iw;
-        if (any(greaterThan(abs(ndc), vec3(1.0001)))) return;
+        if (any(greaterThan(abs(ndc), vec3(1.0001))))
+        {
+            return;
+        }
         precise vec2 xy = (vec2(ndc.x,-ndc.y)+1.0) * (0.5*vec2(width,height));
         polygons[id].screen[i] = vec4(xy, ndc.z, iw);
         polygons[id].basis[i] = poly[i].basis;

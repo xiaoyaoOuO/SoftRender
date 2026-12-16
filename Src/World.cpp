@@ -82,7 +82,9 @@ void World::Initialize(const WorldSettings& settings, float aspectRatio)
     std::string details;
     LoadEnvironment(requested, false, details);
     if (environment)
+    {
         defaultEnvironmentDirectory = environmentDirectory;
+    }
     BuildScene();
 }
 
@@ -245,7 +247,9 @@ void World::BuildScene()
                   << " (" << mesh.GetTriangleCount() << " triangles, " << mesh.materials.size()
                   << " materials, bounds " << size.x << " x " << size.y << " x " << size.z << ")\n";
         if (mesh.skippedFaceCount > 0)
+        {
             std::cout << "World: warning: " << mesh.skippedFaceCount << " malformed faces were skipped\n";
+        }
         LogMaterialSummary(mesh, "Mary");
     }
     else
@@ -352,20 +356,29 @@ void World::AddRectangle()
 
 void World::UpdateLight(std::size_t index, const Light& light)
 {
-    if (index >= lights.size()) return;
+    if (index >= lights.size())
+    {
+        return;
+    }
     Light& old = lights[index];
     if (old.getType() == light.getType() && old.GetPosition() == light.GetPosition() &&
         old.GetRotation() == light.GetRotation() && old.getDirection() == light.getDirection() &&
         old.width == light.width && old.height == light.height && old.twoSided == light.twoSided &&
         old.enabled == light.enabled && old.getIntensity() == light.getIntensity() &&
-        old.getColor().getLinearColor() == light.getColor().getLinearColor()) return;
+        old.getColor().getLinearColor() == light.getColor().getLinearColor())
+    {
+        return;
+    }
     old = light;
     InvalidateTemporalHistory();
 }
 
 void World::RemoveLight(std::size_t index)
 {
-    if (index >= lights.size()) return;
+    if (index >= lights.size())
+    {
+        return;
+    }
     lights.erase(lights.begin() + static_cast<std::ptrdiff_t>(index));
     InvalidateTemporalHistory();
 }

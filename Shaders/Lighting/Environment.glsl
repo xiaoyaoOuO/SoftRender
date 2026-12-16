@@ -57,7 +57,10 @@ vec3 sampleCube(uvec2 level, CubeCoord coord, bool sky)
 
 uint sampleSky(vec3 direction)
 {
-    if (environment.sky.y == 0u) return 0xff000000u;
+    if (environment.sky.y == 0u)
+    {
+        return 0xff000000u;
+    }
     uvec3 rgb = uvec3(sampleCube(environment.sky, projectCube(direction), true) + 0.5);
     return rgb.r | (rgb.g << 8) | (rgb.b << 16) | 0xff000000u;
 }
@@ -91,7 +94,9 @@ vec3 imageBasedLighting(vec3 n, vec3 v, vec3 ka, float roughness, float metallic
         int level = int(lod);
         vec3 specular = sampleCube(environment.specular[level], reflection, false);
         if (fract(lod) > 0.0)
+        {
             specular = mix(specular, sampleCube(environment.specular[level + 1], reflection, false), fract(lod));
+        }
         indirect = specular * (f0 * ab.x + ab.y);
     }
     if (environment.diffuse.y != 0u)

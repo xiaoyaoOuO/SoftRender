@@ -43,7 +43,10 @@ vec3 directLighting(vec3 position, vec3 n, vec3 v, vec3 base, float roughness, f
     for (uint i = 0u; i < lightCount; ++i)
     {
         LightData light = lights[i];
-        if (light.enabled == 0u || light.type == 3u) continue;
+        if (light.enabled == 0u || light.type == 3u)
+        {
+            continue;
+        }
         vec3 l = -light.direction.xyz;
         vec3 radiance = light.radiance.rgb;
         if (light.type != 0u)
@@ -55,7 +58,10 @@ vec3 directLighting(vec3 position, vec3 n, vec3 v, vec3 base, float roughness, f
             radiance /= max(d2, 1e-4);
         }
         float nl = dot(n, l);
-        if (!(nl > 0.0)) continue;
+        if (!(nl > 0.0))
+        {
+            continue;
+        }
         uint delta = 0u;
         float visibility = light.type == 0u ? shadowVisibility(i, position, n, nl, delta) : 1.0;
         float incident = nl * dot(radiance, vec3(0.2126, 0.7152, 0.0722));

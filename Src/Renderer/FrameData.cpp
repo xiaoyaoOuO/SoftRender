@@ -11,7 +11,9 @@ float Halton(int n, int base)
 {
     float value = 0;
     for (float factor = 1.0f/base; n > 0; n /= base, factor /= base)
+    {
         value += factor * (n % base);
+    }
     return value;
 }
 }
@@ -20,8 +22,12 @@ std::vector<const Material*> CollectMaterials(const FrameInput& frame)
 {
     std::vector<const Material*> result{nullptr}; // 0 表示使用顶点色，无环境材质。
     for (const auto& mesh : frame.instances)
+    {
         for (const auto& material : mesh.materials)
+        {
             result.push_back(material.get());
+        }
+    }
     return result;
 }
 
@@ -31,7 +37,9 @@ std::vector<Face> PackMesh(const FrameInput& frame)
     for (const auto& mesh : frame.instances)
     {
         if (mesh.triangles.size() > UINT32_MAX / MAX_FANS - count)
+        {
             throw std::length_error("Scene exceeds the primitive key range");
+        }
         count += mesh.triangles.size();
     }
     std::vector<Face> faces;
@@ -41,7 +49,9 @@ std::vector<Face> PackMesh(const FrameInput& frame)
     {
         const auto& mesh = frame.instances[object];
         if (mesh.materials.size() > UINT32_MAX - base)
+        {
             throw std::length_error("Scene exceeds the material index range");
+        }
         for (size_t i = 0; i < mesh.triangles.size(); ++i)
         {
             Face& face = faces.emplace_back();
@@ -66,7 +76,10 @@ void FrameData::Update(const FrameInput& frame)
     const bool resized = header.width != frame.width || header.height != frame.height;
     const bool reuse = valid && taa && !frame.resetHistory && !frame.meshChanged && !resized &&
         instances.size() == frame.instances.size() && frame.lights.size() == header.lightCount;
-    if (!reuse) sample = 0;
+    if (!reuse)
+    {
+        sample = 0;
+    }
     header.hasHistory = reuse;
     header.shadowSlot = reuse ? 1 - header.shadowSlot : 0;
     header.width = frame.width;
@@ -98,7 +111,9 @@ void FrameData::Update(const FrameInput& frame)
         auto& dst = instances[i];
         auto transform = previousVP;
         if (reuse && src.model != dst.model)
+        {
             transform = previousVP * dst.model * inverseModel;
+        }
         dst.previousClip = reuse ? transform * inverseVP : glm::mat4(1);
         dst.model = src.model;
         dst.normalMatrix = glm::transpose(inverseModel);
@@ -106,6 +121,9 @@ void FrameData::Update(const FrameInput& frame)
     }
     previousVP = frame.projection * frame.view;
     valid = taa;
-    if (taa) sample = (sample+1) % 8;
+    if (taa)
+    {
+        sample = (sample+1) % 8;
+    }
 }
 }

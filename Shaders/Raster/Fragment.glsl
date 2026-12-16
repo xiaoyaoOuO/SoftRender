@@ -21,9 +21,15 @@ Bucket candidates(uvec2 xy, bool blend)
 
 uint candidate(Bucket bucket, uint i, bool blend)
 {
-    if (bucket.begin != NONE) return bins[4*tileCount + bucket.begin+i];
+    if (bucket.begin != NONE)
+    {
+        return bins[4*tileCount + bucket.begin+i];
+    }
     uint face = i / MAX_FANS;
-    if (i % MAX_FANS + 2 >= polygons[face].count) return NONE;
+    if (i % MAX_FANS + 2 >= polygons[face].count)
+    {
+        return NONE;
+    }
     return (polygons[face].mode == 2) == blend ? i : NONE;
 }
 
@@ -37,11 +43,16 @@ bool covered(uint key, vec2 p, out Triangle t)
 
     vec2 a = t.a.xy, b = t.b.xy, c = t.c.xy;
     float area = edge(a,b,c);
-    if (abs(area) < 1e-6) return false;
+    if (abs(area) < 1e-6)
+    {
+        return false;
+    }
     t.inverseArea = quotient(1.0,area);
     t.weights = vec3(edge(b,c,p), edge(c,a,p), edge(a,b,p)) * t.inverseArea;
     if (polygons[face].mode == 0)
+    {
         return all(greaterThanEqual(t.weights, vec3(-1e-6)));
+    }
     bool rev = area < 0;
     return ownsEdge(a,b,p,rev) && ownsEdge(b,c,p,rev) && ownsEdge(c,a,p,rev);
 }

@@ -15,7 +15,9 @@ Kernels::Kernels(Device& gpu) : device(gpu.device)
 Kernels::~Kernels()
 {
     for (auto pipeline : pipelines)
+    {
         vkDestroyPipeline(device, pipeline, nullptr);
+    }
     vkDestroyPipelineLayout(device, layout, nullptr);
     vkDestroyDescriptorPool(device, pool, nullptr);
     vkDestroyDescriptorSetLayout(device, bindings, nullptr);
@@ -25,7 +27,9 @@ void Kernels::Initialize()
 {
     std::array<VkDescriptorSetLayoutBinding,BindingCount> entries{};
     for (uint32_t i = 0; i < entries.size(); ++i)
+    {
         entries[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+    }
     VkDescriptorSetLayoutCreateInfo setInfo{};
     setInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
     setInfo.bindingCount = BindingCount;
@@ -107,9 +111,14 @@ void Kernels::SetShadow(const ShadowPass& shadow) const
 
 void Kernels::Dispatch(Pass pass, uint32_t x, uint32_t y) const
 {
-    if (!x || !y) return;
+    if (!x || !y)
+    {
+        return;
+    }
     if (x > limits.maxComputeWorkGroupCount[0] || y > limits.maxComputeWorkGroupCount[1])
+    {
         throw std::length_error("Compute dispatch exceeds device workgroup count");
+    }
     vkCmdBindPipeline(command,VK_PIPELINE_BIND_POINT_COMPUTE,pipelines[static_cast<size_t>(pass)]);
     vkCmdDispatch(command,x,y,1);
 }

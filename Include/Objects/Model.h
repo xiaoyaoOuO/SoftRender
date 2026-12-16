@@ -22,7 +22,10 @@ public:
 
     MeshView GetLocalMesh() const override
     {
-        if (!loaded) return {};
+        if (!loaded)
+        {
+            return {};
+        }
         return {mesh.triangles, mesh.materials, mesh.triangleMaterialIndices};
     }
 

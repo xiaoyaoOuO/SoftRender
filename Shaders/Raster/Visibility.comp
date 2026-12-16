@@ -6,7 +6,10 @@ layout(local_size_x = TILE_SIZE, local_size_y = TILE_SIZE) in;
 void main()
 {
     uvec2 xy = gl_GlobalInvocationID.xy;
-    if (xy.x >= width || xy.y >= height) return;
+    if (xy.x >= width || xy.y >= height)
+    {
+        return;
+    }
     vec2 p = vec2(xy) + 0.5;
     uint winner = NONE, surface = 0;
     float depth = uintBitsToFloat(0x7f7fffffu), plane = depth;
@@ -15,7 +18,10 @@ void main()
     for (uint i = 0; i < bucket.count; ++i) {
         uint key = candidate(bucket,i,false);
         Triangle t;
-        if (key == NONE || !covered(key,p,t)) continue;
+        if (key == NONE || !covered(key,p,t))
+        {
+            continue;
+        }
         uint f = key / MAX_FANS;
         bool mask = polygons[f].mode == 1;
         float z = planeDepth(t);
@@ -24,8 +30,14 @@ void main()
         // 跨模式统一用平面深度；等深用提交键，消除并发填桶顺序的影响。
         float test = mask || masked ? z : raw;
         float limit = mask || masked ? plane : depth;
-        if (test > limit || (test == limit && key >= winner)) continue;
-        if (mask && opacity(key,t) < alphaCutoff(faces[f].materialId)) continue;
+        if (test > limit || (test == limit && key >= winner))
+        {
+            continue;
+        }
+        if (mask && opacity(key,t) < alphaCutoff(faces[f].materialId))
+        {
+            continue;
+        }
         winner = key;
         depth = raw;
         plane = z;

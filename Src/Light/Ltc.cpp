@@ -8,7 +8,10 @@ Rectangle Prepare(const Light& light)
 {
     Rectangle rect{};
     if (light.getType() != LightType::RectArea ||
-        !light.enabled || light.getIntensity() == 0) return rect;
+        !light.enabled || light.getIntensity() == 0)
+    {
+        return rect;
+    }
 
     const glm::mat4 model = light.GetModelMatrix();
     // 模型矩阵的平移列给出灯心。沿局部 X、Y 轴取半宽和半高，得到世界空间半边向量。

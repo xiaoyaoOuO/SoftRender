@@ -11,5 +11,10 @@ void main()
     uint lane = gl_LocalInvocationID.x % lanes;
     uint stepSize = gl_NumWorkGroups.x * GEOMETRY_GROUP / lanes;
     for (uint id = gl_GlobalInvocationID.x/lanes; id < faceCount; id += stepSize)
-        if (polygons[id].count >= 3) visitTiles(id,true,lane,lanes);
+    {
+        if (polygons[id].count >= 3)
+        {
+            visitTiles(id,true,lane,lanes);
+        }
+    }
 }

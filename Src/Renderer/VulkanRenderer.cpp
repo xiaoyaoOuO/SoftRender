@@ -43,8 +43,10 @@ struct VulkanRenderer::State
     void Resize(Binding binding, VkDeviceSize bytes)
     {
         if (bytes > kernels.limits.maxStorageBufferRange)
+        {
             throw std::length_error("Storage buffer " + std::to_string(binding) + " requires " +
                 std::to_string(bytes) + " bytes, device limit " + std::to_string(kernels.limits.maxStorageBufferRange));
+        }
         buffers[binding].Resize(gpu,bytes);
     }
 
@@ -53,7 +55,10 @@ struct VulkanRenderer::State
     {
         const auto size = bytes.size() + tail.size();
         Resize(binding,size);
-        if (size == 0) return;
+        if (size == 0)
+        {
+            return;
+        }
         auto& upload = staging[binding];
         upload.Resize(gpu,size,true);
         upload.Write(bytes);
@@ -66,7 +71,9 @@ struct VulkanRenderer::State
     {
         // Begin 已等待上一帧，静态上传的暂存内存可以回收。小型帧缓冲单独复用。
         for (size_t i = Mesh; i < staging.size(); ++i)
+        {
             staging[i].Release();
+        }
 
         const bool meshDirty = frame.meshChanged || !buffers[Mesh].handle;
         if (meshDirty)
@@ -78,16 +85,24 @@ struct VulkanRenderer::State
         if (meshDirty || frame.resetHistory)
         {
             lighting.Build(CollectMaterials(frame),frame.lights,frame.environment,frame.iblIntensity);
-            if (lighting.environmentChanged) data.header.refreshSky = 1;
+            if (lighting.environmentChanged)
+            {
+                data.header.refreshSky = 1;
+            }
             for (size_t i = 0; i < lighting.buffers.size(); ++i)
             {
                 auto binding = static_cast<Binding>(Materials+i);
                 if ((binding == Textures && !lighting.textureChanged) ||
-                    (binding == EnvironmentMap && !lighting.environmentChanged)) continue;
+                    (binding == EnvironmentMap && !lighting.environmentChanged))
+                {
+                    continue;
+                }
                 auto& words = lighting.buffers[i];
                 Upload(cmd,binding,std::as_bytes(std::span(words)));
                 if (binding == Textures || binding == EnvironmentMap)
+                {
                     std::vector<uint32_t>().swap(words);
+                }
             }
         }
     }
@@ -96,9 +111,13 @@ struct VulkanRenderer::State
     {
         const VkDeviceSize pixels = VkDeviceSize(frame.width)*frame.height;
         if (!pixels || pixels > kernels.limits.maxStorageBufferRange/16)
+        {
             throw std::length_error("Invalid framebuffer size or Vulkan storage range exceeded");
+        }
         if (frame.lights.size() > kernels.limits.maxStorageBufferRange/128)
+        {
             throw std::length_error("Too many lights for shadow table");
+        }
         data.Update(frame);
         SyncResources(cmd,frame);
         auto& h = data.header;
@@ -123,7 +142,9 @@ struct VulkanRenderer::State
         Resize(ShadowMaps,128ull*h.lightCount);
         Resize(Depths,2*depthBytes);
         if (depthBytes)
+        {
             vkCmdFillBuffer(cmd,buffers[Depths].handle,h.shadowSlot*depthBytes,depthBytes,65535);
+        }
         vkCmdFillBuffer(cmd,buffers[Tiles].handle,0,8,UINT32_MAX);
         vkCmdFillBuffer(cmd,buffers[Tiles].handle,8,overhead*4-8,0);
     }
@@ -141,7 +162,10 @@ struct VulkanRenderer::State
         for (uint32_t i = 0; i < h.lightCount; ++i)
         {
             const auto& light = frame.lights[i];
-            if (!Directional(light)) continue;
+            if (!Directional(light))
+            {
+                continue;
+            }
             kernels.SetShadow({glm::vec4(light.getDirection(),0),i,offset});
             kernels.Dispatch(Pass::Fit,1);
             kernels.Barrier();

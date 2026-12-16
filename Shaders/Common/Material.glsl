@@ -54,7 +54,10 @@ vec4 readTexel(uint offset, uint format, uint index)
         uint rgba = textures.words[i];
         return vec4(decodeColor(rgba), float(rgba >> 24) * (1.0 / 255.0));
     }
-    if (format == 1u) return vec4(1.0, 1.0, 1.0, uintBitsToFloat(textures.words[i]));
+    if (format == 1u)
+    {
+        return vec4(1.0, 1.0, 1.0, uintBitsToFloat(textures.words[i]));
+    }
     i = offset + index * 4u;
     return uintBitsToFloat(uvec4(textures.words[i], textures.words[i + 1],
                                  textures.words[i + 2], textures.words[i + 3]));
@@ -75,7 +78,10 @@ vec4 sampleMip(uint header, vec2 uv)
 
 vec4 sampleMap(uint header, vec2 uv, vec2 dx, vec2 dy)
 {
-    if (header == 0u) return vec4(1);
+    if (header == 0u)
+    {
+        return vec4(1);
+    }
     // 遮罩和颜色贴图可以有不同分辨率，必须按各自的纹素尺寸计算 LOD。
     uvec2 size = uvec2(textures.words[header], textures.words[header + 1]);
     float footprint = max(length(dx * vec2(size)), length(dy * vec2(size)));
@@ -83,7 +89,10 @@ vec4 sampleMap(uint header, vec2 uv, vec2 dx, vec2 dy)
     float lod = footprint > 1.0 ? min(log2(footprint), last) : 0.0;
     uint level = header + 4u * uint(lod);
     vec4 value = sampleMip(level, uv);
-    if (fract(lod) > 0.0) value = mix(value, sampleMip(level + 4u, uv), fract(lod));
+    if (fract(lod) > 0.0)
+    {
+        value = mix(value, sampleMip(level + 4u, uv), fract(lod));
+    }
     return value;
 }
 
@@ -99,7 +108,10 @@ bool skipMaterial(uint matId)
 
 float sampleAlpha(uint matId, vec2 uv, vec2 dx, vec2 dy)
 {
-    if (alphaMode(matId) == 0u) return 1.0;
+    if (alphaMode(matId) == 0u)
+    {
+        return 1.0;
+    }
     float alpha = sampleMap(materials[matId].alphaMap, uv, dx, dy).a;
     return clamp(materials[matId].emissiveOpacity.a * alpha, 0.0, 1.0);
 }

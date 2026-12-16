@@ -22,7 +22,9 @@ using Buffer = std::vector<Word>;
 Word Allocate(Buffer& dst, std::size_t count)
 {
     if (count > UINT32_MAX - dst.size())
+    {
         throw std::length_error("Lighting data exceeds 32-bit buffer addressing");
+    }
     const auto offset = static_cast<Word>(dst.size());
     dst.resize(dst.size() + count);
     return offset;
@@ -79,7 +81,9 @@ Word PackTexture(Buffer& dst, const Texture2D& texture)
             else
             {
                 for (int c = 0; c < 3; ++c)
+                {
                     *output++ = std::bit_cast<Word>(level.linearPixels[i][c]);
+                }
                 *output++ = std::bit_cast<Word>(alpha);
             }
         }
@@ -105,15 +109,22 @@ void PackEnvironment(Buffer& dst, const Environment* source)
     EnvironmentData header{};
     Append(dst, header);
     Append(dst, ltcTable);
-    if (!source) return;
+    if (!source)
+    {
+        return;
+    }
     const auto base = dst.size();
     const auto pack = [&]<int N>(const std::vector<glm::vec<N, float>>& pixels, int size)
     {
         const auto start = Allocate(dst, pixels.size() * N);
         Word i = start;
         for (const auto& pixel : pixels)
+        {
             for (int c = 0; c < N; ++c)
+            {
                 dst[i++] = std::bit_cast<Word>(pixel[c]);
+            }
+        }
         return glm::uvec2(start - base, size);
     };
     const auto& diffuse = source->Diffuse();
@@ -144,7 +155,10 @@ static_assert(sizeof(LightData) == 96 && offsetof(LightData, center) == 16);
 void PackLights(Buffer& dst, std::span<const Light> lights, float iblIntensity)
 {
     dst.clear();
-    if (lights.size() > UINT32_MAX) throw std::length_error("Too many lights");
+    if (lights.size() > UINT32_MAX)
+    {
+        throw std::length_error("Too many lights");
+    }
     const bool hasArea = std::any_of(lights.begin(), lights.end(), [](const Light& l) {
         return l.enabled && l.getType() == LightType::RectArea;
     });
@@ -188,7 +202,9 @@ void LightingData::Build(std::span<const Material* const> materials, std::span<c
         maps.push_back(m ? m->GetAlphaTexture() : nullptr);
     }
     for (const auto* map : maps)
+    {
         ids.push_back(map ? map->Revision() : 0);
+    }
 
     textureChanged = ids != textureIds || textureOffsets.empty();
     if (textureChanged)
@@ -201,7 +217,10 @@ void LightingData::Build(std::span<const Material* const> materials, std::span<c
         for (std::size_t i = 0; i < maps.size(); ++i)
         {
             auto& offset = offsets[ids[i]];
-            if (ids[i] && !offset) offset = PackTexture(textures, *maps[i]);
+            if (ids[i] && !offset)
+            {
+                offset = PackTexture(textures, *maps[i]);
+            }
             textureOffsets[i] = offset;
         }
         textureIds = std::move(ids);

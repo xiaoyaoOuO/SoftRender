@@ -8,19 +8,30 @@ uint depthAt(ShadowMap m, uvec2 xy)
 float visibility(ShadowMap m, vec3 p, vec3 normal, float nDotL)
 {
     float texel = m.direction.w;
-    if (texel == 0.0) return 1.0;
+    if (texel == 0.0)
+    {
+        return 1.0;
+    }
     vec2 rough = projectShadow(m,p);
-    if (any(lessThan(rough,vec2(-13))) || any(greaterThanEqual(rough,vec2(SHADOW_SIZE+13)))) return 1.0;
+    if (any(lessThan(rough,vec2(-13))) || any(greaterThanEqual(rough,vec2(SHADOW_SIZE+13))))
+    {
+        return 1.0;
+    }
     float slope = sqrt(max(0.0,1.0-nDotL*nDotL)) / max(nDotL,0.05);
     p += normal * (min(1.0+1.5*slope,8.0)*texel);
     vec2 xy = projectShadow(m,p);
-    if (any(lessThan(xy,vec2(5))) || any(greaterThanEqual(xy,vec2(SHADOW_SIZE-5)))) return 1.0;
+    if (any(lessThan(xy,vec2(5))) || any(greaterThanEqual(xy,vec2(SHADOW_SIZE-5))))
+    {
+        return 1.0;
+    }
     float z = dot(m.direction.xyz,p)-0.6*texel;
     uint depth = uint(clamp(z*m.quantize.x+m.quantize.y+0.5,0.0,65535.0));
     uvec2 center = uvec2(xy);
     uint stored = depthAt(m,center);
     if (stored != 65535 && abs(int(depth)-int(stored)) <= int(20.0*texel*m.quantize.x+0.5))
+    {
         return float(depth <= stored);
+    }
 
     uint rotation = ((center.x*73856093u) ^ (center.y*19349663u)) & 15u;
     float angle = float(rotation)*(6.28318530718/16.0);

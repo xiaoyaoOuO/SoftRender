@@ -43,24 +43,39 @@ int clipHorizon(inout vec3 points[6], int count)
             vec2 xy = a.xy + (b.xy - a.xy) * (a.z / (a.z - b.z));
             clipped[size++] = vec3(xy, 0.0);
         }
-        if (b.z >= 0.0) clipped[size++] = b;
+        if (b.z >= 0.0)
+        {
+            clipped[size++] = b;
+        }
         a = b;
     }
-    for (int i = 0; i < size; ++i) points[i] = clipped[i];
+    for (int i = 0; i < size; ++i)
+    {
+        points[i] = clipped[i];
+    }
     return size;
 }
 
 float cosineIntegral(vec3 points[6], int count, float winding)
 {
-    if (count < 3) return 0.0;
+    if (count < 3)
+    {
+        return 0.0;
+    }
     float sum = 0.0;
     vec3 a = points[count - 1];
-    if (dot(a, a) == 0.0) return 0.0;
+    if (dot(a, a) == 0.0)
+    {
+        return 0.0;
+    }
     a = normalize(a);
     for (int i = 0; i < count; ++i)
     {
         vec3 b = points[i];
-        if (dot(b, b) == 0.0) return 0.0;
+        if (dot(b, b) == 0.0)
+        {
+            return 0.0;
+        }
         b = normalize(b);
         float c = dot(a, b);
         vec3 edge = cross(a, b);
@@ -68,7 +83,10 @@ float cosineIntegral(vec3 points[6], int count, float winding)
         {
             // 近反向边用叉积恢复正弦，避免 1−c² 的消减误差。
             float s = length(edge);
-            if (s == 0.0) return 0.0;
+            if (s == 0.0)
+            {
+                return 0.0;
+            }
             sum += edge.z * atan(s, c) / (6.28318530718 * s);
         }
         else
@@ -85,22 +103,33 @@ float cosineIntegral(vec3 points[6], int count, float winding)
 
 vec3 areaLighting(vec3 position, vec3 n, vec3 v, vec3 base, float roughness, float metallic)
 {
-    if (hasAreaLights == 0u) return vec3(0);
+    if (hasAreaLights == 0u)
+    {
+        return vec3(0);
+    }
     float nv = dot(n, v);
-    if (!(nv > 0.0) || isinf(nv)) return vec3(0);
+    if (!(nv > 0.0) || isinf(nv))
+    {
+        return vec3(0);
+    }
     bool ready = false;
     mat3 local, transform;
     vec3 diffuse, specular, total = vec3(0);
     for (uint i = 0u; i < lightCount; ++i)
     {
         LightData light = lights[i];
-        if (light.enabled == 0u || light.type != 3u) continue;
+        if (light.enabled == 0u || light.type != 3u)
+        {
+            continue;
+        }
         vec3 center = light.center.xyz - position;
         vec3 u = light.halfU.xyz, w = light.halfV.xyz;
         float side = dot(light.direction.xyz, -center);
         if ((light.twoSided != 0u ? abs(side) : side) <= light.epsilon ||
             dot(n, center) + abs(dot(n, u)) + abs(dot(n, w)) <= 0.0)
+        {
             continue;
+        }
 
         if (!ready)
         {
@@ -119,12 +148,18 @@ vec3 areaLighting(vec3 position, vec3 n, vec3 v, vec3 base, float roughness, flo
         p[2] = local * (center + u + w);
         p[3] = local * (center - u + w);
         int count = clipHorizon(p, 4);
-        if (count < 3) continue;
+        if (count < 3)
+        {
+            continue;
+        }
         float winding = side > 0.0 ? -1.0 : 1.0;
         float jd = metallic == 1.0 ? 0.0 : cosineIntegral(p, count, winding);
 
         // 逆变换会改变顶点高度，镜面积分必须在新的半球里再次裁剪。
-        for (int j = 0; j < count; ++j) p[j] = transform * p[j];
+        for (int j = 0; j < count; ++j)
+        {
+            p[j] = transform * p[j];
+        }
         count = clipHorizon(p, count);
         total += light.radiance.rgb * (diffuse * jd + specular * cosineIntegral(p, count, winding));
     }

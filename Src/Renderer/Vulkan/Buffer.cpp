@@ -13,7 +13,10 @@ Buffer::~Buffer()
 
 void Buffer::Release()
 {
-    if (!device) return;
+    if (!device)
+    {
+        return;
+    }
     vkDestroyBuffer(device, handle, nullptr);
     vkFreeMemory(device, memory, nullptr);
     handle = {};
@@ -25,7 +28,10 @@ void Buffer::Release()
 void Buffer::Resize(Device& gpu, VkDeviceSize bytes, bool staging)
 {
     bytes = std::max<VkDeviceSize>(bytes, 16);
-    if (bytes == size) return;
+    if (bytes == size)
+    {
+        return;
+    }
     Release();
     device = gpu.device;
     VkBufferCreateInfo info{};
@@ -48,9 +54,14 @@ void Buffer::Resize(Device& gpu, VkDeviceSize bytes, bool staging)
 
 void Buffer::Write(std::span<const std::byte> data, VkDeviceSize offset)
 {
-    if (data.empty()) return;
+    if (data.empty())
+    {
+        return;
+    }
     if (offset > size || data.size() > size-offset)
+    {
         throw std::length_error("Staging buffer overflow");
+    }
     void* mapped{};
     CheckVulkan(vkMapMemory(device, memory, 0, VK_WHOLE_SIZE, 0, &mapped), "Map staging buffer");
     std::memcpy(static_cast<std::byte*>(mapped)+offset, data.data(), data.size());

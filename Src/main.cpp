@@ -74,7 +74,9 @@ try
     std::unique_ptr<wchar_t*, decltype(&LocalFree)> wide(
         CommandLineToArgvW(GetCommandLineW(), &argc), LocalFree);
     if (!wide)
+    {
         throw std::runtime_error("Could not read command line");
+    }
     std::vector<std::string> argv;
     for (int i = 0; i < argc; ++i)
     {
@@ -206,7 +208,9 @@ try
     }
 
     if (!explicitEnvironment && settings.sceneKind == SceneKind::Ltc)
+    {
         settings.environmentDirectory = "off";
+    }
     RegisterExecutableDirectory(argv[0]);
     Application app;
     if (!app.Initialize(config, settings, startTime))

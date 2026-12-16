@@ -1,0 +1,5 @@
+.gradle/
+.cxx/
+.idea/
+deps/
+local.properties

@@ -1,0 +1,90 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+#include "Common/Frame.glsl"
+
+layout(local_size_x = TILE_SIZE, local_size_y = TILE_SIZE) in;
+
+vec3 rgb8(ivec2 p)
+{
+    p = clamp(p, ivec2(0), ivec2(width, height) - 1);
+    return unpackUnorm4x8(pixels[uint(p.y) * width + uint(p.x)].color).rgb * 255.0;
+}
+
+float luma(ivec2 p)
+{
+    return dot(rgb8(p), vec3(0.299, 0.587, 0.114));
+}
+
+// 沿边缘搜索两侧像素间的中点。返回端点距离和亮度变化，越界视为端点缺失。
+vec2 endpoint(ivec2 p, ivec2 across, ivec2 stepDir, float edge, float threshold)
+{
+    for (int i = 1; i <= 8; ++i)
+    {
+        ivec2 q = p + i * stepDir;
+        if (any(greaterThanEqual(uvec2(q), uvec2(width, height)))) break;
+        float delta = 0.5 * (luma(q) + luma(q + across)) - edge;
+        if (abs(delta) >= threshold) return vec2(i, delta);
+    }
+    return vec2(0);
+}
+
+vec3 filterEdge(ivec2 p)
+{
+    const ivec2 dx = ivec2(1, 0), dy = ivec2(0, 1);
+    float m = luma(p);
+    float n = luma(p - dy), s = luma(p + dy);
+    float w = luma(p - dx), e = luma(p + dx);
+    float low = min(m, min(min(n, s), min(w, e)));
+    float high = max(m, max(max(n, s), max(w, e)));
+    float contrast = high - low;
+    if (contrast < max(10.0, high * 0.125)) return rgb8(p);
+
+    float nw = luma(p - dy - dx), ne = luma(p - dy + dx);
+    float sw = luma(p + dy - dx), se = luma(p + dy + dx);
+    float edgeH = 2.0 * abs(n + s - 2.0 * m) + abs(nw + sw - 2.0 * w) + abs(ne + se - 2.0 * e);
+    float edgeV = 2.0 * abs(w + e - 2.0 * m) + abs(nw + ne - 2.0 * n) + abs(sw + se - 2.0 * s);
+    bool horizontal = edgeH >= edgeV;
+    ivec2 axis = horizontal ? dx : dy;
+    ivec2 normal = horizontal ? dy : dx;
+    float negative = (horizontal ? n : w) - m;
+    float positive = (horizontal ? s : e) - m;
+    float gradient = max(abs(negative), abs(positive));
+    ivec2 across = abs(negative) >= abs(positive) ? -normal : normal;
+
+    // 同号强梯度通常意味着细线，避免单侧偏移把它推向某一边。
+    bool thin = (negative < 0.0) == (positive < 0.0)
+             && min(abs(negative), abs(positive)) >= gradient * 0.5;
+    float offset = 0.0;
+    if (!thin && gradient > 0.0)
+    {
+        float edge = 0.5 * (m + luma(p + across));
+        vec2 a = endpoint(p, across, -axis, edge, gradient * 0.25);
+        vec2 b = endpoint(p, across,  axis, edge, gradient * 0.25);
+        vec2 nearest = a.x < b.x ? a : b;
+        if (nearest.x > 0.0 && a.x != b.x && (nearest.y < 0.0) != (m < edge))
+            offset = 0.5 - nearest.x / (a.x + b.x);
+    }
+    float neighborhood = (2.0 * (n + s + w + e) + nw + ne + sw + se) / 12.0;
+    float subpixel = smoothstep(0.0, 1.0, abs(neighborhood - m) / contrast);
+    vec3 edgeColor = mix(rgb8(p), rgb8(p + across), offset);
+    vec3 average = (rgb8(p - normal) + rgb8(p + normal)) * 0.5;
+    return mix(edgeColor, average, 0.2 * subpixel * subpixel);
+}
+
+void main()
+{
+    uvec2 p = gl_GlobalInvocationID.xy;
+    if (p.x >= width || p.y >= height) return;
+
+    uint index = p.y * width + p.x;
+    uint original = pixels[index].color;
+    // 只处理所有有效命中的包围盒外扩一像素。空帧的 minX / minY 为 UINT_MAX。
+    if (p.x + 1u < minX || p.y + 1u < minY || p.x > maxX + 1u || p.y > maxY + 1u)
+    {
+        outputColor[index] = original;
+        return;
+    }
+    vec3 value = floor(filterEdge(ivec2(p)) + 0.5) / 255.0;
+    outputColor[index] = packUnorm4x8(vec4(value, 0)) | (original & 0xff000000u);
+}

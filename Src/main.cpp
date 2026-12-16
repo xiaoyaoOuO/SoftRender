@@ -1,37 +1,44 @@
 #include <charconv>
 #include <filesystem>
 #include <iostream>
+#include <memory>
+#include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "Utility/ObjLoader.h"
+#include "Utility/PathText.h"
 #include "Utility/RenderCommon.h"
-#include "World.h"
+#include "App/Application.h"
+
+#ifdef _WIN32
+#include <windows.h>
+#include <shellapi.h>
+#elif defined(__ANDROID__)
+#include <SDL_main.h>
+#endif
 
 namespace
 {
 
-void PrintUsage(const char* executable)
+void PrintUsage(const std::string& executable)
 {
     std::cout
-        << "SoftRender - CPU software rasterizer\n"
+        << "SoftRender - Vulkan Compute rasterizer\n"
         << "\n"
         << "Usage: " << executable << " [options]\n"
         << "\n"
         << "Options:\n"
         << "  --width <pixels>     Framebuffer width  (default: 1280)\n"
         << "  --height <pixels>    Framebuffer height (default: 720)\n"
-        << "  --threads <count>    Render threads (auto: min(logical CPUs, 12), at least 1)\n"
-        << "                       1 uses the main thread; N > 1 starts N workers\n"
         << "  --scene <name>       character (default), iblgrid or ltc\n"
         << "  --environment <dir>  Environment directory or off (ltc: off, others: assets/cubemap/GraceCathedral)\n"
         << "  --ibl <mode>         full (default), diffuse, specular, or off (sky only)\n"
         << "  --aa <mode>          taa (default), fxaa, or off\n"
-        << "  --headless           Use SDL's dummy video driver (no window)\n"
-        << "  --snapshot <file>    Save a binary PPM and exit (TAA accumulates 8 samples)\n"
-        << "  --diagnostics        Report per-frame rasterization and texture sampling counts\n"
-        << "  --time <seconds>     Start the animation at the given time (>= 0, seconds);\n"
-        << "                       makes --snapshot deterministic: same --time, same frame\n"
+        << "  --headless           Render offscreen without a window\n"
+        << "  --snapshot <file>    Save the first frame as a binary PPM and exit\n"
+        << "  --time <seconds>     Set the initial clock (>= 0, seconds)\n"
         << "  -h, --help           Show this help\n"
         << "\n"
         << "Close the window or press ESC to quit.\n";
@@ -39,19 +46,18 @@ void PrintUsage(const char* executable)
 
 // 把可执行文件所在目录注册为资产搜索根：这样即使从别的工作目录启动，
 // 也能找到仓库里的 assets/（ObjLoader 会向上逐级查找）。
-void RegisterExecutableDirectory(const char* executable)
+void RegisterExecutableDirectory(const std::string& executable)
 {
     std::error_code errorCode;
-    const std::filesystem::path executablePath = std::filesystem::absolute(executable, errorCode);
+    const std::filesystem::path executablePath = std::filesystem::absolute(PathFromUtf8(executable), errorCode);
     if (errorCode || !executablePath.has_parent_path())
     {
         return;
     }
-    ObjLoader::AddSearchRoot(executablePath.parent_path().string());
+    ObjLoader::AddSearchRoot(executablePath.parent_path());
 }
 
-template<class Integer>
-bool ParsePositiveInteger(std::string_view value, Integer& result)
+bool ParsePositiveInteger(std::string_view value, int& result)
 {
     const auto parsed = std::from_chars(value.data(), value.data() + value.size(), result);
     return parsed.ec == std::errc{} && parsed.ptr == value.data() + value.size() && result > 0;
@@ -59,21 +65,35 @@ bool ParsePositiveInteger(std::string_view value, Integer& result)
 
 } // 命名空间
 
-int main(int argc, char** argv)
+int main(int argc, char** args)
+try
 {
+#ifdef _WIN32
+    // Windows 的窄字符 argv 会丢失系统代码页之外的文件名，入口统一为 UTF-8。
+    (void)args;
+    std::unique_ptr<wchar_t*, decltype(&LocalFree)> wide(
+        CommandLineToArgvW(GetCommandLineW(), &argc), LocalFree);
+    if (!wide)
+        throw std::runtime_error("Could not read command line");
+    std::vector<std::string> argv;
+    for (int i = 0; i < argc; ++i)
+    {
+        const auto utf8 = std::filesystem::path(wide.get()[i]).u8string();
+        argv.emplace_back(utf8.begin(), utf8.end());
+    }
+#else
+    const std::vector<std::string> argv(args, args + argc);
+#endif
     ScreenConfig config;
-
     WorldSettings settings;
     bool explicitEnvironment = false;
-
-    // --time：动画起始时刻（秒），用于确定性快照。
     float startTime = 0.0f;
 
     for (int i = 1; i < argc; ++i)
     {
         const std::string_view argument = argv[i];
 
-        if (argument == "--width" || argument == "--height" || argument == "--threads")
+        if (argument == "--width" || argument == "--height")
         {
             if (i + 1 >= argc)
             {
@@ -81,9 +101,7 @@ int main(int argc, char** argv)
                 return 1;
             }
             const std::string_view value = argv[++i];
-            const bool valid = argument == "--threads"
-                ? ParsePositiveInteger(value, settings.threadCount)
-                : ParsePositiveInteger(value, argument == "--width" ? config.width : config.height);
+            const bool valid = ParsePositiveInteger(value, argument == "--width" ? config.width : config.height);
             if (!valid)
             {
                 std::cerr << "Invalid value for " << argument << ": '" << value << "' (expected a positive integer)\n";
@@ -166,7 +184,7 @@ int main(int argc, char** argv)
                 PrintUsage(argv[0]);
                 return 1;
             }
-            const char* timeText = argv[++i];
+            const char* timeText = argv[++i].c_str();
             if (!RenderCommon::ParseTimeSeconds(timeText, &startTime))
             {
                 std::cerr << "Invalid value for --time: '" << timeText
@@ -190,19 +208,16 @@ int main(int argc, char** argv)
     if (!explicitEnvironment && settings.sceneKind == SceneKind::Ltc)
         settings.environmentDirectory = "off";
     RegisterExecutableDirectory(argv[0]);
-
-    World world;
-    // --time 也必须在 Initialize 之前设置：它决定动画起始时刻（首帧旋转 = 30°/s × time）。
-    world.SetStartTime(startTime);
-
-    if (!world.Initialize(config, settings))
+    Application app;
+    if (!app.Initialize(config, settings, startTime))
     {
         std::cerr << "Failed to initialize SoftRender.\n";
         return 1;
     }
-
-    world.Run();
-
-    // 快照模式写盘失败时不吞掉错误，让 CI/脚本能通过退出码发现。
-    return world.SnapshotFailed() ? 1 : 0;
+    return app.Run();
+}
+catch (const std::exception& error)
+{
+    std::cerr << "SoftRender: " << error.what() << '\n';
+    return 1;
 }

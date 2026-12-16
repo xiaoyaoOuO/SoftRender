@@ -430,13 +430,13 @@ fs::path ResolveTexturePath(const fs::path& objPath, const std::string& declared
     std::error_code errorCode;
     if (!declaredPath.empty())
     {
-        const fs::path relativeToObject = objPath.parent_path() / fs::path(declaredPath);
+        const fs::path relativeToObject = objPath.parent_path() / PathFromUtf8(declaredPath);
         if (fs::is_regular_file(relativeToObject, errorCode))
         {
             return relativeToObject.lexically_normal();
         }
     }
-    return ResolveExistingPath(declaredPath);
+    return ResolveExistingPath(PathFromUtf8(declaredPath));
 }
 
 } // 命名空间
@@ -491,7 +491,7 @@ bool ObjLoader::Load(const fs::path& path, ObjMesh& outMesh, std::string* error)
     for (const std::string& library : materialLibraries)
     {
         // .mtl 的路径相对 .obj 所在目录。
-        const fs::path libraryPath = objPath.parent_path() / fs::path(library);
+        const fs::path libraryPath = objPath.parent_path() / PathFromUtf8(library);
         std::error_code libraryError;
         if (!fs::is_regular_file(libraryPath, libraryError))
         {
@@ -738,7 +738,7 @@ bool ObjLoader::Load(const fs::path& path, ObjMesh& outMesh, std::string* error)
         if (isOpacity && usedIndex < materialLibraryPaths.size())
         {
             std::error_code pathError;
-            const fs::path candidate = materialLibraryPaths[usedIndex].parent_path() / fs::path(declaredPath);
+            const fs::path candidate = materialLibraryPaths[usedIndex].parent_path() / PathFromUtf8(declaredPath);
             if (fs::is_regular_file(candidate, pathError))
             {
                 texturePath = candidate.lexically_normal();
@@ -750,7 +750,7 @@ bool ObjLoader::Load(const fs::path& path, ObjMesh& outMesh, std::string* error)
         }
         if (texturePath.empty())
         {
-            // 贴图缺失不是致命错误：只告警，模型仍以顶点色渲染。
+            // 贴图缺失时保留材质参数与原始声明。
             std::cerr << "ObjLoader: warning: cannot resolve texture '" << declaredPath
                       << "' for material[" << usedIndex << "]\n";
             return nullptr;
@@ -819,7 +819,7 @@ fs::path ObjLoader::ResolveAssetDirectory(const fs::path& path)
     return ResolveExistingPath(path, fs::file_type::directory);
 }
 
-void ObjLoader::AddSearchRoot(const std::string& directory)
+void ObjLoader::AddSearchRoot(const fs::path& directory)
 {
     if (directory.empty())
     {
@@ -827,7 +827,7 @@ void ObjLoader::AddSearchRoot(const std::string& directory)
     }
 
     std::error_code errorCode;
-    fs::path absolute = fs::path(directory);
+    fs::path absolute = directory;
     if (!absolute.is_absolute())
     {
         absolute = fs::absolute(absolute, errorCode);

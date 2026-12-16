@@ -3,6 +3,7 @@
 #include "Editor/AssetCatalog.h"
 
 #include <array>
+#include <cstdint>
 #include <future>
 #include <memory>
 #include <optional>
@@ -13,14 +14,13 @@ class Material;
 class Model;
 class Object;
 class World;
-struct SDL_Texture;
 
 // 持有界面状态，场景对象及天空盒由 World 管理。
 class SceneEditor
 {
 public:
-    explicit SceneEditor(const World& world);
-    void Draw(World& world, SDL_Texture* frameTexture, int renderWidth, int renderHeight, float deltaTime);
+    SceneEditor();
+    void Draw(World& world, std::uint64_t frameTexture, int renderWidth, int renderHeight, float deltaTime);
 
 private:
     struct ModelLoadResult
@@ -37,7 +37,6 @@ private:
     void DrawSkyboxes(World& world);
     void DrawInspector(World& world);
     void DrawLightInspector(World& world, std::size_t lightIndex);
-    void DrawRenderThreads(World& world);
     bool DrawTexture(Material& material, bool opacityMap);
     void StartModelLoad(const EditorAsset& asset);
     void FinishModelLoad(World& world);
@@ -55,9 +54,6 @@ private:
     std::array<char, 1024> texturePath{};
     std::array<char, 1024> opacityTexturePath{};
     bool showLights = false;
-    bool autoThreads;
-    std::array<char, 32> manualThreads{};
-
     std::string status;
     std::string statusDetails;
     std::string loadingName;

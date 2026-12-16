@@ -1,0 +1,67 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "Common/Mesh.glsl"
+#include "Common/Material.glsl"
+#include "ShadowMap.glsl"
+layout(local_size_x = GEOMETRY_GROUP) in;
+
+void sortY(inout vec2 a, inout vec2 b)
+{
+    if (a.y > b.y) { vec2 tmp = a; a = b; b = tmp; }
+}
+
+float slope(vec2 a, vec2 b)
+{
+    return b.y == a.y ? 0.0 : (b.x-a.x)/(b.y-a.y);
+}
+
+void main()
+{
+    uint id = gl_GlobalInvocationID.x;
+    if (id >= faceCount) return;
+    Face face = faces[id];
+    ShadowMap m = maps[shadowSlot*lightCount+pass.light];
+    if (m.direction.w == 0.0 || !casts(face)) return;
+    vec2 p[3];
+    vec3 z;
+    for (int j = 0; j < 3; ++j) {
+        vec3 world = (instances[face.objectId].model*face.v[j].position).xyz;
+        p[j] = projectShadow(m,world);
+        z[j] = dot(world,m.direction.xyz);
+    }
+    vec2 e1 = p[1]-p[0], e2 = p[2]-p[0];
+    float area = edge(p[0],p[1],p[2]);
+    if (abs(area) < 1e-6) return;
+    vec2 dx = vec2(e2.y,-e1.y)/area;
+    vec2 dy = vec2(-e2.x,e1.x)/area;
+    vec2 dz = vec2(dot(z.yz-z.x,dx),dot(z.yz-z.x,dy));
+    vec2 uv0 = texcoord(face.v[0]);
+    mat2 uv = mat2(texcoord(face.v[1])-uv0,texcoord(face.v[2])-uv0);
+    bool mask = alphaMode(face.materialId) == 1;
+
+    vec2 a = p[0], b = p[1], c = p[2];
+    sortY(a,b); sortY(b,c); sortY(a,b);
+    float ac = slope(a,c), ab = slope(a,b), bc = slope(b,c);
+    // 两段扫描线在中间顶点处分界，深度以整数原子最小值合并。
+    int first = max(0,int(ceil(a.y-0.5)));
+    int last = min(SHADOW_SIZE-1,int(floor(c.y-0.5)));
+    for (int y = first; y <= last; ++y) {
+        float line = y+0.5;
+        float x1 = a.x+(line-a.y)*ac;
+        float x2 = line <= b.y ? a.x+(line-a.y)*ab : b.x+(line-b.y)*bc;
+        int left = max(0,int(ceil(min(x1,x2)-0.5-1e-4)));
+        int right = min(SHADOW_SIZE-1,int(floor(max(x1,x2)-0.5+1e-4)));
+        for (int x = left; x <= right; ++x) {
+            vec2 q = vec2(x+0.5,line);
+            if (mask) {
+                if (!ownsEdge(p[0],p[1],q,area<0) || !ownsEdge(p[1],p[2],q,area<0) ||
+                    !ownsEdge(p[2],p[0],q,area<0)) continue;
+                vec2 st = uv0 + (q.x-p[0].x)*(uv*dx) + (q.y-p[0].y)*(uv*dy);
+                if (sampleAlpha(face.materialId,st,uv*dx,uv*dy) < alphaCutoff(face.materialId)) continue;
+            }
+            float d = z.x + dot(dz,q-p[0]);
+            uint value = uint(clamp(d*m.quantize.x+m.quantize.y+0.5,0.0,65534.0));
+            atomicMin(shadowDepth[m.offset + y*SHADOW_SIZE+x],value);
+        }
+    }
+}

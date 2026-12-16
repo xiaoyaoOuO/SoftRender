@@ -2,6 +2,7 @@
 #include "Color/Srgb.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -12,20 +13,6 @@
 
 namespace
 {
-template<class Fetch>
-auto SampleBilinear(int width, int height, const glm::vec2& uv, Fetch fetch)
-{
-    const glm::vec2 size(width, height);
-    const glm::vec2 pixel = glm::clamp(uv * size - 0.5f, glm::vec2(0.0f), size - 1.0f);
-    const glm::ivec2 low(pixel);
-    const glm::ivec2 high = glm::min(low + 1, glm::ivec2(width - 1, height - 1));
-    const glm::vec2 t = pixel - glm::vec2(low);
-    const std::size_t top = static_cast<std::size_t>(low.y) * width;
-    const std::size_t bottom = static_cast<std::size_t>(high.y) * width;
-    return glm::mix(glm::mix(fetch(top + low.x), fetch(top + high.x), t.x),
-                    glm::mix(fetch(bottom + low.x), fetch(bottom + high.x), t.x), t.y);
-}
-
 // 解码失败时把 stbi 的原因写进调用方的 error（error 可以为空）。
 void WriteLoadError(std::string* error, const char* fallback)
 {
@@ -99,10 +86,13 @@ bool Texture2D::LoadFromFile(const std::filesystem::path& path, std::string* err
     }
     data.reset();
     BuildMipChain();
+    // 异步解码可能复用旧贴图的地址，缓存按成功解码的版本区分资源。
+    static std::atomic_uint64_t nextRevision{1};
+    revision = nextRevision++;
     return true;
 }
 
-glm::vec3 Texture2D::FetchLinear(const MipLevel& level, std::size_t index) const
+glm::vec3 Texture2D::FetchLinear(const MipLevel& level, std::size_t index)
 {
     if (!level.linearPixels.empty())
     {
@@ -110,52 +100,6 @@ glm::vec3 Texture2D::FetchLinear(const MipLevel& level, std::size_t index) const
     }
     const std::uint8_t* rgb = level.pixels.data() + index * 3;
     return glm::vec3(Srgb::Decode(rgb[0]), Srgb::Decode(rgb[1]), Srgb::Decode(rgb[2]));
-}
-
-glm::vec3 Texture2D::SampleLinearLevel(int level, const glm::vec2& uv) const
-{
-    const MipLevel& mip = mipLevels[level];
-    return SampleBilinear(mip.width, mip.height, uv, [&](std::size_t i) { return FetchLinear(mip, i); });
-}
-
-float Texture2D::SampleAlphaLevel(int level, const glm::vec2& uv) const
-{
-    const MipLevel& mip = mipLevels[level];
-    return SampleBilinear(mip.width, mip.height, uv, [&](std::size_t i) { return mip.alpha[i]; });
-}
-
-glm::vec3 Texture2D::SampleLinear(const glm::vec2& uv, float lod) const
-{
-    if (!HasColor())
-    {
-        return glm::vec3(1.0f, 0.0f, 1.0f);
-    }
-    const int lastLevel = static_cast<int>(mipLevels.size()) - 1;
-    const float clampedLod = std::clamp(lod, 0.0f, static_cast<float>(lastLevel));
-    const int level = static_cast<int>(clampedLod);
-    const float fraction = clampedLod - level;
-    const glm::vec3 base = SampleLinearLevel(level, uv);
-    return fraction > 0.0f ? glm::mix(base, SampleLinearLevel(level + 1, uv), fraction) : base;
-}
-
-float Texture2D::SampleAlpha(const glm::vec2& uv, float lod) const
-{
-    if (!HasAlpha())
-    {
-        return 1.0f;
-    }
-    const float clampedLod = std::clamp(lod, 0.0f, static_cast<float>(GetMipLevelCount() - 1));
-    const int level = static_cast<int>(clampedLod);
-    const float fraction = clampedLod - level;
-    const float base = SampleAlphaLevel(level, uv);
-    return fraction > 0.0f ? glm::mix(base, SampleAlphaLevel(level + 1, uv), fraction) : base;
-}
-
-float Texture2D::ComputeLod(const glm::vec2& uvDx, const glm::vec2& uvDy) const
-{
-    const glm::vec2 size(width, height);
-    const float texelsPerPixel = std::max(glm::length(uvDx * size), glm::length(uvDy * size));
-    return texelsPerPixel > 1.0f ? std::log2(texelsPerPixel) : 0.0f;
 }
 
 void Texture2D::BuildMipChain()
@@ -226,6 +170,7 @@ void Texture2D::Reset()
 {
     width = 0;
     height = 0;
+    revision = 0;
     sourcePath.clear();
     mipLevels.clear();
     mipLevels.shrink_to_fit(); // 释放上一次解码占用的内存（失败后不应继续持有旧像素）

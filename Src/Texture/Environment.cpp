@@ -5,6 +5,7 @@
 #include "Utility/RenderCommon.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <fstream>
 #include <span>
@@ -71,6 +72,8 @@ std::unique_ptr<const Environment> Environment::Load(const std::filesystem::path
     {
         return nullptr;
     }
+    static std::atomic_uint64_t nextRevision{1};
+    result->revision = nextRevision++;
     return result;
 }
 
@@ -168,7 +171,20 @@ bool Environment::ReadSky(const std::filesystem::path& directory, std::string& w
         }
         size = width;
     }
-    sky = std::move(faces);
+    // 与 IBL 一样预填一圈邻面，角点用三面平均。每个通道乘 3 后仍能精确放入 10 位。
+    const int stride = size + 2;
+    sky.resize(static_cast<std::size_t>(EnvironmentConfig::FaceCount) * stride * stride);
+    for (int face = 0; face < EnvironmentConfig::FaceCount; ++face)
+    {
+        for (int y = -1; y <= size; ++y)
+        {
+            for (int x = -1; x <= size; ++x)
+            {
+                const auto rgb = glm::uvec3(SampleEdge(faces, size, face, x, y) * 3.0f + 0.5f);
+                sky[CubeIndex(stride, face, x + 1, y + 1)] = rgb.r | (rgb.g << 10) | (rgb.b << 20);
+            }
+        }
+    }
     skySize = size;
     return true;
 }
@@ -321,99 +337,4 @@ glm::vec3 Environment::SampleEdge(const Source& source, int size, int face, int 
                 SampleNeighbor(source, size, face, innerX, y)) / 3.0f;
     }
     return SampleNeighbor(source, size, face, x, y);
-}
-
-glm::vec3 Environment::SampleCube(const CubeLevel& level, const FaceCoord& coord)
-{
-    // 减半个 texel 对齐采样中心，再加 1 跳过左侧和上方的边框。
-    const glm::vec2 pixel = coord.uv * static_cast<float>(level.size) + 0.5f;
-    const glm::ivec2 corner(pixel);
-    const int stride = level.size + 2;
-    const glm::vec3* top = level.texels.data() + CubeIndex(stride, coord.face, corner.x, corner.y);
-    const glm::vec3* bottom = top + stride;
-    return RenderCommon::Bilinear(top[0], top[1], bottom[0], bottom[1], pixel - glm::vec2(corner));
-}
-
-glm::u8vec4 Environment::SampleSky(const glm::vec3& direction) const
-{
-    const FaceCoord coord = Project(direction);
-    const glm::vec2 pixel = coord.uv * static_cast<float>(skySize) + 0.5f;
-    const glm::ivec2 corner(pixel);
-    const glm::vec2 fraction = pixel - glm::vec2(corner);
-    // JPEG 面没有预填边框，保留小数权重，同时将索引移回原图坐标。
-    const int x = corner.x - 1;
-    const int y = corner.y - 1;
-    glm::vec3 rgb;
-    if (x >= 0 && y >= 0 && x + 1 < skySize && y + 1 < skySize)
-    {
-        rgb = RenderCommon::Bilinear(FetchTexel(sky, skySize, coord.face, x, y), FetchTexel(sky, skySize, coord.face, x + 1, y),
-                       FetchTexel(sky, skySize, coord.face, x, y + 1), FetchTexel(sky, skySize, coord.face, x + 1, y + 1),
-                       fraction);
-    }
-    else
-    {
-        rgb = RenderCommon::Bilinear(SampleEdge(sky, skySize, coord.face, x, y), SampleEdge(sky, skySize, coord.face, x + 1, y),
-                       SampleEdge(sky, skySize, coord.face, x, y + 1), SampleEdge(sky, skySize, coord.face, x + 1, y + 1),
-                       fraction);
-    }
-    return glm::u8vec4(glm::u8vec3(rgb + 0.5f), 255);
-}
-
-glm::vec2 Environment::SampleBrdf(float nDotV, float roughness) const
-{
-    using EnvironmentConfig::BrdfSize;
-
-    // LUT 的列对应 N·V，行对应粗糙度。减 0.5 对齐离线烘焙的 texel 中心。
-    const glm::vec2 pixel = glm::clamp(glm::vec2(nDotV, roughness) * static_cast<float>(BrdfSize) - 0.5f,
-                                       0.0f, static_cast<float>(BrdfSize - 1));
-    const glm::ivec2 corner(pixel);
-    const int x1 = std::min(corner.x + 1, BrdfSize - 1);
-    const glm::vec2* top = brdf.data() + corner.y * BrdfSize;
-    const glm::vec2* bottom = brdf.data() + std::min(corner.y + 1, BrdfSize - 1) * BrdfSize;
-    return RenderCommon::Bilinear(top[corner.x], top[x1], bottom[corner.x], bottom[x1],
-                                  pixel - glm::vec2(corner));
-}
-
-glm::vec3 Environment::SampleSpecular(const FaceCoord& reflection, float roughness) const
-{
-    // 烘焙时粗糙度随层号线性增长。整数 LOD 只读当前层，包含最后的 1×1 层。
-    const float lod = roughness * (EnvironmentConfig::SpecularLevels - 1);
-    const int low = static_cast<int>(lod);
-    const float fraction = lod - low;
-    const glm::vec3 base = SampleCube(specular[low], reflection);
-    if (fraction == 0.0f)
-    {
-        return base;
-    }
-    return glm::mix(base, SampleCube(specular[low + 1], reflection), fraction);
-}
-
-glm::vec3 Environment::SchlickFresnel(const glm::vec3 &F0, float nDotV, float roughness) const
-{
-    return F0 + (glm::max(glm::vec3(1.0f - roughness), F0) - F0) * RenderCommon::Pow5(1.0f - nDotV);
-}
-
-glm::vec3 Environment::Shade(const glm::vec3& normal, const glm::vec3& view, float roughness,
-                             const glm::vec3& albedo, float metallic) const
-{
-    glm::vec3 specularLight(0.0f);
-    const float nDotV = std::max(0.0f, glm::dot(normal, view));
-    const glm::vec3 F0 = glm::mix(glm::vec3(EnvironmentConfig::DielectricReflectance), albedo, metallic);
-    if (!brdf.empty())
-    {
-        const glm::vec2 ab = SampleBrdf(nDotV, roughness);
-        const glm::vec3 weight = F0 * ab.x + glm::vec3(ab.y);
-        const FaceCoord reflection = Project((2.0f * nDotV) * normal - view);
-        specularLight = SampleSpecular(reflection, roughness) * weight;
-    }
-
-    if (diffuse.size == 0)
-    {
-        return specularLight;
-    }
-    const glm::vec3 Ks = SchlickFresnel(F0, nDotV, roughness);
-    const glm::vec3 Kd = (1.0f - metallic) * (glm::vec3(1.0f) - Ks);
-    const glm::vec3 irradiance = SampleCube(diffuse, Project(normal));
-    const glm::vec3 diffuseLight = irradiance * albedo * Kd;
-    return diffuseLight + specularLight;
 }

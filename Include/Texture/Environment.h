@@ -7,7 +7,6 @@
 #include <memory>
 #include <string>
 #include <vector>
-#include "Color/Color.h"
 #include "Utility/RenderCommon.h"
 
 #include <glm/glm.hpp>
@@ -29,16 +28,19 @@ public:
     bool HasSpecularIbl() const { return !brdf.empty(); }
     bool HasIbl() const { return HasDiffuseIbl() || HasSpecularIbl(); }
 
-    // 由世界空间方向采样天空，返回供背景直接使用的不透明 RGBA8。
-    glm::u8vec4 SampleSky(const glm::vec3& direction) const;
-    // normal 和 view 是世界空间单位向量，view 从表面指向相机。roughness 范围为 [0, 1]。
-    // albedo 和返回的环境光均为线性 RGB。
-    glm::vec3 Shade(const glm::vec3& normal, const glm::vec3& view, float roughness,
-                    const glm::vec3& albedo, float metallic) const;
+    struct CubeLevel
+    {
+        // size 为单面的有效边长。面内按行存储，四周各留一个 texel 的边框。
+        int size = 0;
+        std::vector<glm::vec3> texels;
+    };
 
-    float K_Environment = RenderCommon::Environment::AmbientCoefficient; // 环境光系数
-    Color EnvironmentColor = Color::White;              // 环境光颜色
-    float EnvironmentIntensity = RenderCommon::Environment::Intensity;    // 环境光强度
+    std::uint64_t Revision() const { return revision; }
+    int SkySize() const { return skySize; }
+    const auto& SkyPixels() const { return sky; }
+    const auto& Diffuse() const { return diffuse; }
+    const auto& Specular() const { return specular; }
+    const auto& Brdf() const { return brdf; }
 
 private:
     struct ImageDeleter
@@ -49,13 +51,6 @@ private:
     using SkyFaces = std::array<std::unique_ptr<std::uint8_t[], ImageDeleter>, RenderCommon::Environment::FaceCount>;
 
     using PngPixels = std::unique_ptr<std::uint16_t[], ImageDeleter>;
-
-    struct CubeLevel
-    {
-        // size 为单面的有效边长。面内按行存储，四周各留一个 texel 的边框。
-        int size = 0;
-        std::vector<glm::vec3> texels;
-    };
 
     struct FaceCoord
     {
@@ -98,18 +93,10 @@ private:
     // 读取面内或邻面纹素；角点取相邻三个面的平均值。
     template<class Source>
     static glm::vec3 SampleEdge(const Source& source, int size, int face, int x, int y);
-    // 利用预填边框对指定立方体层执行跨面双线性采样。
-    static glm::vec3 SampleCube(const CubeLevel& level, const FaceCoord& coord);
-    // 根据 N·V 和粗糙度双线性采样 BRDF 查找表的 A、B 分量。
-    glm::vec2 SampleBrdf(float nDotV, float roughness) const;
-    // 按反射方向采样预过滤立方体，并按粗糙度在相邻层之间插值。
-    glm::vec3 SampleSpecular(const FaceCoord& reflection, float roughness) const;
 
-    // 通过Schlick近似计算菲涅尔反射系数
-    glm::vec3 SchlickFresnel(const glm::vec3& F0, float nDotV, float roughness) const;
-
+    std::uint64_t revision = 0;
     int skySize = 0;
-    SkyFaces sky;
+    std::vector<std::uint32_t> sky; // RGB 各占 10 位，存储字节值的三倍，保留角点三面平均。
     CubeLevel diffuse;
     std::array<CubeLevel, RenderCommon::Environment::SpecularLevels> specular;
     std::vector<glm::vec2> brdf;

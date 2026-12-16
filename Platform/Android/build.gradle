@@ -1,0 +1,91 @@
+import java.security.MessageDigest
+
+plugins {
+    id 'com.android.application' version '8.7.3'
+}
+
+def projectRoot = file('../..')
+def sdl = file(providers.gradleProperty('sdlDir').getOrElse('deps/SDL2-2.30.9'))
+def glm = file(providers.gradleProperty('glmDir').getOrElse('deps/glm-1.0.1'))
+def packedAssets = layout.buildDirectory.dir('generated/runtimeAssets')
+def sdlJava = new File(sdl, 'android-project/app/src/main/java')
+
+android {
+    namespace 'org.softrender.app'
+    compileSdk 35
+    ndkVersion '28.2.13676358'
+
+    defaultConfig {
+        applicationId 'org.softrender.app'
+        minSdk 28
+        targetSdk 35
+        versionCode 1
+        versionName '0.2'
+        ndk { abiFilters 'arm64-v8a' }
+        externalNativeBuild {
+            cmake {
+                arguments "-DSDL2_SOURCE_DIR=${sdl.path.replace('\\', '/')}",
+                          "-DGLM_SOURCE_DIR=${glm.path.replace('\\', '/')}", '-DANDROID_STL=c++_shared'
+            }
+        }
+    }
+    externalNativeBuild {
+        cmake {
+            path file('../../CMakeLists.txt')
+            version '3.22.1'
+        }
+    }
+    sourceSets.main {
+        java.srcDir sdlJava
+        assets.srcDir packedAssets
+    }
+    // SDLActivity 按 nativeLibraryDir 定位 libmain.so。
+    packaging.jniLibs.useLegacyPackaging = true
+}
+
+// Shader 已编入原生库。仅打包引擎可读取的资产和相关许可。
+def packRuntime = tasks.register('packRuntime', Sync) {
+    into packedAssets
+    from(new File(projectRoot, 'assets')) {
+        into 'assets'
+        caseSensitive = false
+        include '**/*.obj', '**/*.mtl', '**/*.jpg', '**/*.jpeg', '**/*.png', '**/*.bmp', '**/*.tga', '**/*.txt'
+    }
+    into('licenses') {
+        from(new File(sdl, 'LICENSE.txt')) { rename { 'SDL2.txt' } }
+        from(new File(glm, 'copying.txt')) { rename { 'GLM.txt' } }
+        from(new File(projectRoot, 'third_party/ltc/LICENSE')) { rename { 'LTC.txt' } }
+        from(new File(projectRoot, 'third_party/stb/LICENSE')) { rename { 'stb.txt' } }
+        from(new File(projectRoot, 'third_party/imgui/LICENSE.txt')) { rename { 'ImGui.txt' } }
+    }
+    doFirst {
+        if (!sdlJava.isDirectory() || !new File(glm, 'glm/glm.hpp').isFile())
+            throw new GradleException('SDL2 / GLM sources missing. See Platform/Android/README.md')
+    }
+    doLast {
+        def root = destinationDir.toPath()
+        def paths = fileTree(destinationDir).matching { include 'assets/**' }.files.collect {
+            root.relativize(it.toPath()).toString().replace('\\', '/')
+        }.sort()
+        def required = ['assets/mary/mary.obj', 'assets/mary/mary.mtl', 'assets/sphere/sphere.obj',
+                        'assets/sphere/sphere.mtl', 'assets/mary/MC003_Kozakura_Mari.png']
+        required += ['posx', 'negx', 'posy', 'negy', 'posz', 'negz'].collect {
+            "assets/cubemap/GraceCathedral/${it}.jpg".toString()
+        }
+        required.each {
+            if (!paths.contains(it)) throw new GradleException("Missing preset asset: $it")
+        }
+        def digest = MessageDigest.getInstance('SHA-256')
+        def chunk = new byte[65536]
+        paths.each { path ->
+            digest.update(path.getBytes('UTF-8'))
+            new File(destinationDir, path).withInputStream { input ->
+                int size
+                while ((size = input.read(chunk)) != -1) digest.update(chunk, 0, size)
+            }
+        }
+        new File(destinationDir, 'runtime.index').setText(
+            digest.digest().encodeHex().toString() + '\n' + paths.join('\n') + '\n', 'UTF-8')
+    }
+}
+tasks.named('preBuild').configure { dependsOn packRuntime }

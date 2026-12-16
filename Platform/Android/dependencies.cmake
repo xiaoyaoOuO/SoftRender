@@ -1,0 +1,20 @@
+# SDLActivity 与 libSDL2.so 必须来自同一个版本的源码。
+if(NOT EXISTS "${SDL2_SOURCE_DIR}/CMakeLists.txt" OR NOT EXISTS "${GLM_SOURCE_DIR}/glm/glm.hpp")
+    message(FATAL_ERROR "Set SDL2_SOURCE_DIR and GLM_SOURCE_DIR to SDL2 and GLM source roots")
+endif()
+set(SDL_SHARED ON CACHE BOOL "" FORCE)
+set(SDL_STATIC OFF CACHE BOOL "" FORCE)
+set(SDL_TEST OFF CACHE BOOL "" FORCE)
+set(SDL_VULKAN ON CACHE BOOL "" FORCE)
+# 只由 Vulkan 持有原生 Surface，避免 SDL 在恢复窗口时重建 EGLSurface。
+set(SDL_OPENGLES OFF CACHE BOOL "" FORCE)
+if(CMAKE_ANDROID_NDK AND NOT ANDROID_NDK)
+    set(ANDROID_NDK "${CMAKE_ANDROID_NDK}")
+endif()
+add_subdirectory("${SDL2_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/SDL2")
+
+target_sources(SoftRender PRIVATE Src/Platform/AndroidAssets.cpp)
+target_include_directories(SoftRender PRIVATE "${GLM_SOURCE_DIR}")
+target_link_libraries(soft_render_imgui PRIVATE SDL2::SDL2)
+target_link_libraries(SoftRender PRIVATE SDL2::SDL2 android log)
+set_target_properties(SoftRender PROPERTIES OUTPUT_NAME main)

@@ -1,5 +1,6 @@
 #include "Editor/SceneEditor.h"
 
+#include "Light/Ltc.h"
 #include "Material/Material.h"
 #include "Objects/Model.h"
 #include "Texture/Texture.h"
@@ -10,7 +11,6 @@
 
 #include <algorithm>
 #include <cfloat>
-#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -86,6 +86,9 @@ void ConfigureStyle()
     style.Colors[ImGuiCol_CheckMark] = Accent;
     style.Colors[ImGuiCol_SliderGrab] = Accent;
     style.Colors[ImGuiCol_SliderGrabActive] = Accent;
+#ifdef __ANDROID__
+    style.ScaleAllSizes(ImGui::GetIO().FontGlobalScale);
+#endif
 }
 
 void Label(const char* text)
@@ -114,9 +117,8 @@ void DrawAxisHeaders()
     ImGui::TextDisabled("Z");
 }
 
-void DrawTransform(World& world, Object& object)
+void DrawTransform(Object& object)
 {
-    (void)world;
     ImGui::SeparatorText("Transform");
     DrawAxisHeaders();
     glm::vec3 position(object.GetPosition());
@@ -135,14 +137,6 @@ void DrawTransform(World& world, Object& object)
     glm::vec3 scale = object.GetScale();
     if (EditVector("Scale", scale, 0.01f, "%.5g"))
     {
-        // 法线矩阵需要可逆的缩放。保留负缩放，避免在拖动经过零时产生 NaN。
-        for (int axis = 0; axis < 3; ++axis)
-        {
-            if (scale[axis] == 0.0f)
-            {
-                scale[axis] = std::copysign(0.0001f, object.GetScale()[axis]);
-            }
-        }
         object.SetScale(scale);
     }
 }
@@ -280,14 +274,48 @@ void UpdateCameraControls(World& world, bool viewportActive, bool viewportJustAc
     }
 }
 
+#ifdef __ANDROID__
+// 手机沿用桌面的六个移动方向。加速用开关，单指也可按住方向持续移动。
+void DrawTouchMovement(Camera& camera, float deltaTime)
+{
+    const ImGuiID fastId = ImGui::GetID("fast");
+    const bool fast = ImGui::GetStateStorage()->GetBool(fastId);
+    const float width = (ImGui::GetContentRegionAvail().x - 6 * ImGui::GetStyle().ItemSpacing.x) / 7;
+    const ImVec2 size(width, ImGui::GetFrameHeight() * 1.25f);
+    constexpr const char* keys[] = {"W", "S", "A", "D", "Q", "E"};
+    constexpr glm::vec3 directions[] = {{1,0,0}, {-1,0,0}, {0,-1,0}, {0,1,0}, {0,0,-1}, {0,0,1}};
+    const float speed = RenderCommon::Editor::CameraMoveSpeed *
+                        (fast ? RenderCommon::Editor::CameraFastMultiplier : 1.0f);
+    for (int i = 0; i < 6; ++i)
+    {
+        ImGui::Button(keys[i], size);
+        if (ImGui::IsItemActive() && !ImGui::GetIO().WantTextInput)
+        {
+            const glm::vec3 dir = directions[i];
+            camera.Move(dir.x, dir.y, dir.z, speed * deltaTime);
+        }
+        ImGui::SameLine();
+    }
+    if (fast) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+    const bool toggle = ImGui::Button("3x", size);
+    if (fast) ImGui::PopStyleColor();
+    if (toggle) ImGui::GetStateStorage()->SetBool(fastId, !fast);
+}
+#endif
+
 void DrawViewport(World& world, bool showLights, std::optional<std::size_t> selectedLight,
-                  SDL_Texture* frameTexture, int width, int height, const ImVec2& panelSize,
+                  std::uint64_t frameTexture, int width, int height, const ImVec2& panelSize,
                   float deltaTime)
 {
     ImGui::BeginChild("Viewport", panelSize, PanelFlags, ImGuiWindowFlags_NoScrollbar);
     ImGui::TextUnformatted("Viewport");
     ImGui::SameLine();
+#ifdef __ANDROID__
+    ImGui::TextDisabled("%d x %d  |  Drag look", width, height);
+    DrawTouchMovement(world.GetCamera(), deltaTime);
+#else
     ImGui::TextDisabled("%d x %d  |  WASD/QE move, Shift fast, Drag look", width, height);
+#endif
     ImGui::Separator();
 
     const ImVec2 available = ImGui::GetContentRegionAvail();
@@ -303,7 +331,7 @@ void DrawViewport(World& world, bool showLights, std::optional<std::size_t> sele
         imageMin = {origin.x + (available.x - imageSize.x) * 0.5f,
                     origin.y + (available.y - imageSize.y) * 0.5f};
         ImGui::GetWindowDrawList()->AddImage(
-            static_cast<ImTextureID>(reinterpret_cast<std::uintptr_t>(frameTexture)),
+            static_cast<ImTextureID>(frameTexture),
             imageMin, {imageMin.x + imageSize.x, imageMin.y + imageSize.y});
     }
     bool viewportActive = false;
@@ -369,14 +397,13 @@ std::string LightLabel(const std::vector<Light>& lights, std::size_t index)
 }
 } // namespace
 
-SceneEditor::SceneEditor(const World& world)
-    : autoThreads(world.GetThreadSetting() == 0)
+SceneEditor::SceneEditor()
 {
     ConfigureStyle();
     assets.Scan();
 }
 
-void SceneEditor::Draw(World& world, SDL_Texture* frameTexture, int renderWidth, int renderHeight, float deltaTime)
+void SceneEditor::Draw(World& world, std::uint64_t frameTexture, int renderWidth, int renderHeight, float deltaTime)
 {
     if (selectInitialObject)
     {
@@ -398,25 +425,38 @@ void SceneEditor::Draw(World& world, SDL_Texture* frameTexture, int renderWidth,
     ImGui::Separator();
     const ImVec2 available = ImGui::GetContentRegionAvail();
     const float gap = ImGui::GetStyle().ItemSpacing.x;
-    const float leftWidth = std::clamp(available.x * 0.20f, 206.0f, 280.0f);
-    const float rightWidth = std::clamp(available.x * 0.24f, 276.0f, 350.0f);
-    const float height = available.y - ImGui::GetTextLineHeightWithSpacing();
+    const float scale = ImGui::GetFontSize() / 16.0f;
+    const bool stacked = available.x < available.y;
+    const float leftWidth = stacked ? available.x * 0.44f :
+        std::min(available.x * 0.27f, std::clamp(available.x * 0.20f, 206 * scale, 280 * scale));
+    const float rightWidth = stacked ? available.x - leftWidth - gap :
+        std::min(available.x * 0.32f, std::clamp(available.x * 0.24f, 276 * scale, 350 * scale));
+    float height = available.y - ImGui::GetTextLineHeightWithSpacing();
 
+    // 竖屏时把视口移到两栏上方，保留同一组场景操作与输入逻辑。
+    if (stacked)
+    {
+        DrawViewport(world, showLights, selectedLight, frameTexture, renderWidth, renderHeight,
+                     {available.x, height * 0.4f}, deltaTime);
+        height = height * 0.6f - ImGui::GetStyle().ItemSpacing.y;
+    }
     ImGui::BeginChild("Scene and assets", {leftWidth, height}, ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar);
     DrawObjects(world, height * 0.45f);
     DrawAssets(world);
     ImGui::EndChild();
     ImGui::SameLine();
-    DrawViewport(world, showLights, selectedLight, frameTexture, renderWidth, renderHeight,
-                 {available.x - leftWidth - rightWidth - 2 * gap, height}, deltaTime);
-    ImGui::SameLine();
+    if (!stacked)
+    {
+        DrawViewport(world, showLights, selectedLight, frameTexture, renderWidth, renderHeight,
+                     {available.x - leftWidth - rightWidth - 2 * gap, height}, deltaTime);
+        ImGui::SameLine();
+    }
     ImGui::BeginChild("Inspector", {rightWidth, height}, PanelFlags);
     int aaMode = static_cast<int>(world.GetAntiAliasingMode());
     if (ImGui::Combo("Anti-aliasing", &aaMode, "TAA\0FXAA\0Off\0"))
     {
         world.SetAntiAliasingMode(static_cast<AntiAliasingMode>(aaMode));
     }
-    DrawRenderThreads(world);
     DrawInspector(world);
     ImGui::EndChild();
 
@@ -436,32 +476,6 @@ void SceneEditor::Draw(World& world, SDL_Texture* frameTexture, int renderWidth,
         }
     }
     ImGui::End();
-}
-
-void SceneEditor::DrawRenderThreads(World& world)
-{
-    ImGui::SeparatorText("Render Threads");
-    ImGui::Text("Active: %u (%s)", world.GetActiveThreadCount(),
-                world.GetThreadSetting() == 0 ? "Auto" : "Manual");
-    ImGui::Checkbox("Auto", &autoThreads);
-    ImGui::BeginDisabled(autoThreads);
-    ImGui::SetNextItemWidth(-FLT_MIN);
-    ImGui::InputText("##threadCount", manualThreads.data(), manualThreads.size(), ImGuiInputTextFlags_CharsDecimal);
-    ImGui::EndDisabled();
-    const std::string_view value(manualThreads.data());
-    unsigned count = 0;
-    const auto parsed = std::from_chars(value.data(), value.data() + value.size(), count);
-    const bool valid = parsed.ec == std::errc{} && parsed.ptr == value.data() + value.size() && count > 0;
-    ImGui::BeginDisabled(!autoThreads && !valid);
-    if (ImGui::Button("Apply Threads"))
-    {
-        world.RequestThreadCount(autoThreads ? 0 : count);
-    }
-    ImGui::EndDisabled();
-    if (!world.GetThreadError().empty())
-    {
-        ImGui::TextWrapped("%s", world.GetThreadError().c_str());
-    }
 }
 
 void SceneEditor::SelectInitialItem(const World& world)
@@ -485,11 +499,11 @@ void SceneEditor::SelectObject(const std::shared_ptr<Object>& object)
     texturePath.fill('\0');
     opacityTexturePath.fill('\0');
     selectedMaterials.clear();
-    if (const auto* model = dynamic_cast<const Model*>(object.get()))
+    if (object)
     {
-        const ObjMesh& mesh = model->GetMesh();
+        const MeshView mesh = object->GetLocalMesh();
         std::vector<bool> used(mesh.materials.size());
-        for (const auto index : mesh.triangleMaterialIndices)
+        for (const auto index : mesh.materialIndices)
         {
             if (index < used.size())
             {
@@ -835,7 +849,7 @@ void SceneEditor::DrawInspector(World& world)
 
     ImGui::TextColored(Accent, "%s", entry->name.c_str());
     ImGui::PushID(object.get());
-    DrawTransform(world, *object);
+    DrawTransform(*object);
 
     ImGui::SeparatorText("Material");
     if (selectedMaterials.empty())
@@ -925,9 +939,7 @@ bool SceneEditor::DrawTexture(Material& material, bool opacityMap)
 
     if ((submit || load) && pathInput.front() != '\0')
     {
-        const std::string_view utf8(pathInput.data());
-        const std::filesystem::path path(std::u8string(utf8.begin(), utf8.end()));
-        const auto resolved = ObjLoader::ResolveAssetPath(path);
+        const auto resolved = ObjLoader::ResolveAssetPath(PathFromUtf8(pathInput.data()));
         auto texture = std::make_shared<Texture2D>();
         std::string error;
         const auto usage = opacityMap ? Texture2D::Usage::Opacity : Texture2D::Usage::Color;

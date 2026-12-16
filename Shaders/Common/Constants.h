@@ -1,0 +1,6 @@
+#define TILE_SIZE 8
+#define SHADOW_SIZE 1024
+#define FIT_GROUP 128
+#define GEOMETRY_GROUP 64
+#define MAX_VERTICES 9
+#define MAX_FANS 7

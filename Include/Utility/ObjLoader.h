@@ -37,9 +37,7 @@ struct ObjMesh
 // OBJ 加载器。支持 .obj 的一个实用子集：
 //   v / vt / vn、f（三角形或多边形，会扇形三角化，支持负索引）、
 //   usemtl / mtllib（材质库）、o / g（对象名）、# 注释与 s（忽略）。
-// 材质库的 Ka/Kd/Ks/Ns/map_Kd 会被读进 Material；解析完成后只对“被三角形引用
-// 且声明了 map_Kd”的材质解码贴图（同一路径只解码一次），加载失败只 warning，
-// 模型仍以顶点色渲染。
+// 只解码实际引用的材质贴图，同路径按颜色与遮罩用途分别去重。
 class ObjLoader
 {
 public:
@@ -54,6 +52,6 @@ public:
     static std::filesystem::path ResolveAssetDirectory(const std::filesystem::path& path);
 
     // 追加一个资产搜索根（例如可执行文件所在目录），供文件和目录查找使用。
-    static void AddSearchRoot(const std::string& directory);
+    static void AddSearchRoot(const std::filesystem::path& directory);
     static void ClearSearchRoots();
 };

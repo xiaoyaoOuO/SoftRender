@@ -9,14 +9,13 @@ enum class LightType
     RectArea
 };
 
-class Light: public Object{
+class Light : public Object
+{
 public:
     Light();
 
     float width = 4.f, height = 2.f;
     bool twoSided = false, enabled = true;
-
-    virtual std::vector<std::array<Vertex, 3>> getVertices() const override;
 
     LightType getType() const { return type; }
     void setType(LightType newType) { type = newType; }
@@ -33,7 +32,7 @@ public:
 
 private:
     LightType type;
-    glm::vec3 direction; // Spot 和 Directional 光源的方向，单位向量，世界空间`
+    glm::vec3 direction; // Spot 和 Directional 光源的方向，单位向量，世界空间
     Color color;
     float intensity;
 };

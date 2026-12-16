@@ -5,11 +5,6 @@ Light::Light()
 {
 }
 
-std::vector<std::array<Vertex, 3>> Light::getVertices() const
-{
-    return std::vector<std::array<Vertex, 3>>();
-}
-
 glm::vec3 Light::getDirection() const
 {
     switch (type)

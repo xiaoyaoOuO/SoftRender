@@ -15,17 +15,11 @@ namespace RenderCommon
 {
     namespace World
     {
-        inline constexpr unsigned DefaultThreadLimit = 12;
-
-        // 角色绕自身 Y 轴旋转的角速度（度/秒）。
-        inline constexpr float ROTATION_SPEED_DEGREES = 30.0f;
+        inline constexpr float TIME_PERIOD_SECONDS = 12.0f;
         // 单步最长时长；窗口拖动或卡顿后避免动画跳变。
         inline constexpr float MAX_DELTA_TIME = 0.1f;
         // 帧率统计窗口（秒）：窗口越长数字越稳定，越短越灵敏。
         inline constexpr double FPS_STATISTICS_WINDOW_SECONDS = 0.5;
-        // 测试场景的深色背景：阴影/暗部仍然能和背景区分开。
-        inline constexpr glm::vec3 BACKGROUND_COLOR(0.0f);
-
         // 要加载的模型（相对 assets 目录的路径，ObjLoader 会在多个搜索根下查找）。
         inline constexpr const char* MARY_MODEL_PATH = "assets/mary/mary.obj";
         inline constexpr const char* SPHERE_MODEL_PATH = "assets/sphere/sphere.obj";
@@ -70,77 +64,8 @@ namespace RenderCommon
         inline constexpr float GRID_PITCH_DEGREES = 5.0f;
     }// namespace World
 
-    namespace Rasterizer
-    {
-        // 行带越高，线程间负载越不均衡；行带越低，线程间开销越大。
-        inline constexpr int RowsPerBand = 16;
-        inline constexpr std::size_t TrianglesPerBatch = 1024;
-        inline constexpr float NdcTolerance = 1e-4f;
-    }// namespace Rasterizer
-
-    namespace Clipper
-    {
-        // 6 个齐次裁剪平面，每个平面最多为三角形增加一个顶点。
-        inline constexpr int PlaneCount = 6;
-        inline constexpr int MaxPolygonVertices = 3 + PlaneCount;
-    }// namespace Clipper
-
-    namespace Shadow
-    {
-        inline constexpr int MapSize = 1024;
-        inline constexpr int PcfTapCount = 8;
-        inline constexpr int PcfRotationCount = 16;
-
-        // 阴影偏移、采样半径和拟合余量均以纹素为单位。
-        // PCF 采样半径（纹素）。
-        inline constexpr float SHADOW_PCF_RADIUS_TEXELS = 5.0f;
-
-        // 自阴影快速路径的判定阈值（纹素）：如果片元在阴影贴图里对应的深度比采样点的深度大于这个阈值，就认为它在自阴影里。
-        inline constexpr float SHADOW_SELF_SHADOW_TEXELS = 20.0f;
-
-        // 法线偏移（normal offset）的基础量（纹素）：把采样点沿表面法线推出多远。
-        // 掠射角越大，同一纹素覆盖的深度跨度越大，所以再乘一个 tan(入射角) 项；
-        // 上限防止极掠射时偏移过大导致阴影脱离物体。
-        inline constexpr float SHADOW_NORMAL_OFFSET_TEXELS = 1.0f;
-        inline constexpr float SHADOW_NORMAL_OFFSET_SLOPE_TEXELS = 1.5f;
-        inline constexpr float SHADOW_NORMAL_OFFSET_MAX_TEXELS = 8.0f;
-
-        // 额外的深度偏移（纹素）。normal offset 已经补偿了斜率带来的深度跨度，
-        // 这一项只用来吃掉「纹素中心采样 + 深度量化」的残余误差，所以很小。
-        inline constexpr float SHADOW_DEPTH_BIAS_TEXELS = 0.6f;
-
-        // 拟合区域在投射体投影之外再留出的余量（纹素）。必须 ≥ 2*采样核半径 + 1：
-        //  - 投射体投影离贴图边界至少留下 2R 个纹素，那么「可能被阴影覆盖的接收者」离边界至少
-        //    还有 R 个纹素，片元侧才能用「中心离边界不足 R 就直接受光」提前返回而不漏光；
-        //  - 同时保证每个 tap 都落在贴图内，不需要逐 tap 判边界。
-        inline constexpr int SHADOW_FIT_PADDING_TEXELS = 2 * static_cast<int>(SHADOW_PCF_RADIUS_TEXELS) + 4;
-
-        // 深度量化：0xFFFF 保留给「空纹素」，真实深度的取值范围是 [0, 65534]。
-        inline constexpr std::uint16_t SHADOW_EMPTY_DEPTH = 0xFFFF;
-        inline constexpr float SHADOW_DEPTH_QUANT_MAX = 65534.0f;
-
-        inline constexpr float kPi = 3.14159265358979323846f;
-        inline constexpr float kGoldenAngle = 2.39996322972865332f; // 2*pi*(1-1/phi)，Vogel 盘的低差异角
-    }// namespace Shadow
-
-    namespace Fxaa
-    {
-        // 亮度沿用 sRGB8 的 0..255 标度。
-        inline constexpr float MinimumContrast = 10.0f;
-        inline constexpr float RelativeContrast = 0.125f;
-        inline constexpr int SearchRadius = 8;
-        inline constexpr float EndpointGradient = 0.25f;
-        inline constexpr float ThinFeatureGradientRatio = 0.5f;
-        inline constexpr float MaxSubpixelBlend = 0.20f;
-        inline constexpr int RowsPerTask = 16;
-    }
-
     namespace Environment
     {
-        inline constexpr float AmbientCoefficient = 0.1f;
-        inline constexpr float Intensity = 1.0f;
-        inline constexpr float DielectricReflectance = 0.04f;
-
         // 贴图的尺寸和层数须与 bake_ibl.py 一致。
         inline constexpr int FaceCount = 6;
         inline constexpr std::array<const char*, FaceCount> SkyFaceFiles = {
@@ -185,18 +110,11 @@ namespace RenderCommon
     {
         inline constexpr float DefaultRoughness = 0.5f;
         inline constexpr float DefaultMetallic = 0.0f;
-        // 直接光 GGX 的粗糙度下限，防止 roughness = 0 时 alpha = 0 导致 NDF 出现 0/0。
-        inline constexpr float MinRoughness = 0.04f;
     }
 
     namespace Srgb
     {
         inline constexpr int EncodeSteps = 4096;
-    }
-
-    namespace Screen
-    {
-        inline constexpr std::uint32_t OpaqueBlack = 0xFF000000u;
     }
 
     namespace Editor
@@ -207,20 +125,6 @@ namespace RenderCommon
         inline constexpr float CameraFastMultiplier = 3.0f;
         inline constexpr float CameraMouseSensitivity = 0.15f; // 度 / 像素
         inline constexpr float CameraMaxPitchDegrees = 89.0f;
-    }
-
-    constexpr float Pow5(float x)
-    {
-        return x * x * x * x * x;
-    }
-
-    // 按水平和垂直小数权重对左上、右上、左下、右下纹素双线性插值。
-    template<class Texel>
-    Texel Bilinear(const Texel& a, const Texel& b, const Texel& c, const Texel& d, const glm::vec2& fraction)
-    {
-        const Texel top = a + (b - a) * fraction.x;
-        const Texel bottom = c + (d - c) * fraction.x;
-        return top + (bottom - top) * fraction.y;
     }
 
     inline bool IsPrintableAscii(std::string_view text)
@@ -255,11 +159,5 @@ namespace RenderCommon
 
         *seconds = value;
         return true;
-    }
-
-    inline float Luminance(const glm::vec3& color)
-    {
-        static constexpr glm::vec3 weights(0.2126f, 0.7152f, 0.0722f);
-        return glm::dot(color, weights);
     }
 }// namespace RenderCommon

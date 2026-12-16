@@ -62,48 +62,6 @@ const Texture2D* Material::GetAlphaTexture() const
     return diffuseTexture && diffuseTexture->HasAlpha() ? diffuseTexture.get() : nullptr;
 }
 
-float Material::ComputeAlpha(const glm::vec2& uv, float lod) const
-{
-    const Texture2D* texture = GetAlphaTexture();
-    return std::clamp(opacity * (texture ? texture->SampleAlpha(uv, lod) : 1.0f), 0.0f, 1.0f);
-}
-
-glm::vec3 Material::ComputeAlbedo(const glm::vec2& uv, float uvLod) const
-{
-    const glm::vec3 kd = glm::clamp(diffuse, 0.0f, 1.0f);
-    return HasDiffuseTexture() ? kd * diffuseTexture->SampleLinear(uv, uvLod) : kd;
-}
-
-glm::vec3 Material::ComputeAmbient(const glm::vec2& uv, float uvLod) const
-{
-    const glm::vec3 ka = glm::clamp(ambient, 0.0f, 1.0f);
-    return HasDiffuseTexture() ? ka * diffuseTexture->SampleLinear(uv, uvLod) : ka;
-}
-
-glm::vec3 Material::ComputeEmissive(const glm::vec2 &uv, float uvLod) const
-{
-    const glm::vec3 ke = glm::clamp(emissive, 0.0f, 1.0f);
-    return HasDiffuseTexture() ? ke * diffuseTexture->SampleLinear(uv, uvLod) : ke;
-}
-
-MaterialColors Material::ComputeColors(const glm::vec2& uv, float uvLod) const
-{
-    if (HasDiffuseTexture())
-    {
-        const glm::vec3 texel = diffuseTexture->SampleLinear(uv, uvLod);
-        return {
-            diffuse * texel,
-            ambient * texel,
-            emissive * texel
-        };
-    }
-    return {
-        diffuse,
-        ambient,
-        emissive
-    };
-}
-
 Color Material::ToVertexColor() const
 {
     const glm::vec3 clamped = glm::clamp(diffuse, glm::vec3(0.0f), glm::vec3(1.0f));

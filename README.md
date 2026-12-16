@@ -1,5 +1,7 @@
 # SoftRender
 
+> 当前分支已切换到 Vulkan Compute。请使用 [Windows 构建与运行说明](VULKAN.md)、[Android 工程说明](Platform/Android/README.md) 和 [验证记录](validation/Vulkan.md)。下方保留前期原型的说明，其中线程设置只适用于旧版。
+
 一个从零开始实现的 CPU 软件光栅化渲染器（C++20 + pthread + glm + SDL2）。
 
 ## 环境要求

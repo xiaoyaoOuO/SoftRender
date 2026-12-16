@@ -1,0 +1,15 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "Common/Mesh.glsl"
+#include "Raster/Bins.glsl"
+layout(local_size_x = GEOMETRY_GROUP) in;
+
+void main()
+{
+    // 地面等大三角形会跨越大量 Tile，沿横向分摊写入。
+    const uint lanes = 8;
+    uint lane = gl_LocalInvocationID.x % lanes;
+    uint stepSize = gl_NumWorkGroups.x * GEOMETRY_GROUP / lanes;
+    for (uint id = gl_GlobalInvocationID.x/lanes; id < faceCount; id += stepSize)
+        if (polygons[id].count >= 3) visitTiles(id,true,lane,lanes);
+}

@@ -1,0 +1,41 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "Common/Frame.glsl"
+layout(local_size_x = GEOMETRY_GROUP) in;
+
+shared uint prefix[GEOMETRY_GROUP];
+shared uint base;
+
+uint reserve(uint count)
+{
+    if (count == 0) return 0;
+    uint start = atomicAdd(referenceCount, 0);
+    while (count <= referenceCapacity - start) {
+        uint old = atomicCompSwap(referenceCount,start,start+count);
+        if (old == start) return start;
+        start = old;
+    }
+    return 0xffffffffu;
+}
+
+void main()
+{
+    uint id = gl_GlobalInvocationID.x, lane = gl_LocalInvocationID.x;
+    bool valid = id < tileCount*2;
+    uint count = valid ? bins[2*id+1] : 0;
+    prefix[lane] = count;
+    barrier();
+    // 组内前缀和只需一次全局分配。饱和在容量之外，避免高重叠时回绕。
+    for (uint stepSize = 1; stepSize < GEOMETRY_GROUP; stepSize *= 2) {
+        uint add = lane < stepSize ? 0 : prefix[lane-stepSize];
+        barrier();
+        prefix[lane] = min(prefix[lane]+add, referenceCapacity+1);
+        barrier();
+    }
+    if (lane == 0) base = reserve(prefix[GEOMETRY_GROUP-1]);
+    barrier();
+    if (!valid) return;
+    // 空桶始终为空。容量不足的非空桶在光栅阶段按原始提交键全量查询。
+    bins[2*id] = count == 0 ? 0 : base == 0xffffffffu ? base : base + prefix[lane]-count;
+    bins[2*id+1] = 0;
+}

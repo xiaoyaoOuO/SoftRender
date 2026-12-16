@@ -1,0 +1,99 @@
+struct LightData
+{
+    uint type;
+    uint enabled;
+    uint twoSided;
+    float epsilon;
+    vec4 center;
+    vec4 direction;
+    vec4 radiance;
+    vec4 halfU;
+    vec4 halfV;
+};
+
+layout(std430, binding = 5) readonly buffer Lights
+{
+    uint hasAreaLights;
+    float iblIntensity;
+    uvec2 lightPadding;
+    LightData lights[];
+};
+
+float pow5(float x) { return x * x * x * x * x; }
+
+#include "Environment.glsl"
+#include "Ltc.glsl"
+
+float schlickGgx(float cosine, float k)
+{
+    return cosine / (cosine * (1.0 - k) + k);
+}
+
+vec3 directLighting(vec3 position, vec3 n, vec3 v, vec3 base, float roughness, float metallic,
+                    out uint shadowChange)
+{
+    const float pi = 3.14159265359;
+    float nv = max(dot(n, v), 1e-4);
+    float r = max(roughness, 0.04);
+    float alpha = r * r;
+    float k = (r + 1.0) * (r + 1.0) * 0.125;
+    vec3 f0 = mix(vec3(0.04), base, metallic);
+    vec3 total = vec3(0);
+    float weight = 0.0, changed = 0.0;
+    for (uint i = 0u; i < lightCount; ++i)
+    {
+        LightData light = lights[i];
+        if (light.enabled == 0u || light.type == 3u) continue;
+        vec3 l = -light.direction.xyz;
+        vec3 radiance = light.radiance.rgb;
+        if (light.type != 0u)
+        {
+            // 沿用已有 Point / Spot 逻辑，两者都按距离平方衰减。
+            vec3 toLight = light.center.xyz - position;
+            float d2 = dot(toLight, toLight);
+            l = toLight * inversesqrt(max(d2, 1e-8));
+            radiance /= max(d2, 1e-4);
+        }
+        float nl = dot(n, l);
+        if (!(nl > 0.0)) continue;
+        uint delta = 0u;
+        float visibility = light.type == 0u ? shadowVisibility(i, position, n, nl, delta) : 1.0;
+        float incident = nl * dot(radiance, vec3(0.2126, 0.7152, 0.0722));
+        weight += incident;
+        changed += incident * float(delta);
+
+        vec3 h = l + v;
+        h = dot(h, h) > 1e-8 ? normalize(h) : n;
+        float nh = max(dot(n, h), 0.0);
+        float hv = clamp(dot(h, v), 0.0, 1.0);
+        float denom = nh * nh * (alpha * alpha - 1.0) + 1.0;
+        float distribution = alpha * alpha / (pi * denom * denom);
+        float geometry = schlickGgx(nv, k) * schlickGgx(nl, k);
+        vec3 fresnel = f0 + (1.0 - f0) * pow5(1.0 - hv);
+        vec3 specular = distribution * geometry * fresnel / max(4.0 * nv * nl, 1e-6);
+        vec3 diffuse = (1.0 - fresnel) * (1.0 - metallic) * base / pi;
+        total += (diffuse + specular) * (radiance * visibility) * nl;
+    }
+    shadowChange = weight > 0.0 ? uint(clamp(changed / weight, 0.0, 255.0) + 0.5) : 0u;
+    return total;
+}
+
+// 所有透明模式使用同一着色路径。线性颜色保留高亮，待整像素合成完毕再编码。
+vec3 shade(uint matId, vec3 position, vec3 normal, vec3 color, vec2 uv, vec2 dx, vec2 dy,
+           out uint shadowChange)
+{
+    MaterialData m = materials[matId];
+    vec3 texel = sampleMap(m.diffuseMap, uv, dx, dy).rgb;
+    vec3 base = clamp(matId == 0u ? color : m.diffuseRoughness.rgb * texel, 0.0, 1.0);
+    vec3 ka = matId == 0u ? vec3(0) : m.ambientMetallic.rgb * texel;
+    vec3 emissive = m.emissiveOpacity.rgb * texel;
+    float roughness = m.diffuseRoughness.a, metallic = m.ambientMetallic.a;
+    vec3 n = dot(normal, normal) > 0.0 ? normalize(normal) : vec3(0);
+    vec3 eye = cameraPosition.xyz - position;
+    vec3 v = dot(eye, eye) > 0.0 ? normalize(eye) : vec3(0);
+
+    vec3 indirect = imageBasedLighting(n, v, ka, roughness, metallic) * iblIntensity;
+    vec3 direct = directLighting(position, n, v, base, roughness, metallic, shadowChange);
+    vec3 area = areaLighting(position, n, v, base, roughness, metallic);
+    return indirect + direct + emissive + area;
+}

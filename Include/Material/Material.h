@@ -17,17 +17,9 @@ enum class AlphaMode
     Blend
 };
 
-struct MaterialColors
-{
-    glm::vec3 albedo;
-    glm::vec3 ambient;
-    glm::vec3 emissive;
-};
-
 // 渲染材质：基色 Kd（可叠加贴图 map_Kd）、环境色 Ka、自发光 Ke，以及 PBR 的粗糙度与金属度。
 // 贴图按“材质”绑定（不是按物体）：同一次模型加载里，不同材质可以各自持有不同贴图，
 // 也可以共享同一张（多个材质引用同一个 shared_ptr）。
-// 生命周期：贴图由材质以 shared_ptr 持有；VertexOut / Fragment 只保存非拥有指针。
 class Material
 {
 public:
@@ -64,7 +56,6 @@ public:
 
     // 绑定解码后的贴图（传 nullptr 表示解绑）；由模型加载器在解析完成后统一加载并绑定。
     void SetDiffuseTexture(std::shared_ptr<Texture2D> texture);
-    // 非拥有指针，可直接放进 Fragment / VertexOut；返回 nullptr 表示该材质没有可用贴图。
     const Texture2D* GetDiffuseTexture() const { return diffuseTexture.get(); }
     bool HasDiffuseTexture() const;
 
@@ -73,15 +64,6 @@ public:
     const Texture2D* GetOpacityTexture() const { return opacityTexture.get(); }
     void SetOpacityTexture(std::shared_ptr<Texture2D> texture);
     const Texture2D* GetAlphaTexture() const;
-    float ComputeAlpha(const glm::vec2& uv, float lod) const;
-
-    // 漫反射基色 albedo
-    glm::vec3 ComputeAlbedo(const glm::vec2& uv, float uvLod = 0.0f) const;
-    // 自发光颜色 emissiveColor
-    glm::vec3 ComputeEmissive(const glm::vec2& uv, float uvLod = 0.0f) const;
-    // 环境光颜色 ambientColor
-    glm::vec3 ComputeAmbient(const glm::vec2& uv, float uvLod = 0.0f) const;
-    MaterialColors ComputeColors(const glm::vec2& uv, float uvLod = 0.0f) const;
 
     // Kd -> 顶点色，量级是 [0, 1]。
     Color ToVertexColor() const;

@@ -6,7 +6,7 @@ struct SDL_Window;
 
 void CheckVulkan(VkResult result, const char* operation);
 
-// 单个在途帧，计算和呈现共用队列。无窗口时不启用任何 WSI 扩展。
+// 单个在途帧，图形、计算和呈现共用队列。无窗口时不启用任何 WSI 扩展。
 struct Device
 {
     Device() = default;

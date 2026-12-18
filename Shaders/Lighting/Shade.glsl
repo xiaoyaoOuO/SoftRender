@@ -19,8 +19,6 @@ layout(std430, binding = 5) readonly buffer Lights
     LightData lights[];
 };
 
-float pow5(float x) { return x * x * x * x * x; }
-
 #include "Environment.glsl"
 #include "Ltc.glsl"
 

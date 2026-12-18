@@ -37,8 +37,9 @@ target_sources(SoftRender PRIVATE
     Src/Renderer/LightingData.cpp
     Src/Renderer/VulkanRenderer.cpp
     Src/Renderer/Vulkan/Buffer.cpp
-    Src/Renderer/Vulkan/Compute.cpp
     Src/Renderer/Vulkan/Device.cpp
+    Src/Renderer/Vulkan/Graphics.cpp
+    Src/Renderer/Vulkan/Pipelines.cpp
     Src/Renderer/Vulkan/Presenter.cpp
     Src/Screen/Screen.cpp
     Src/Screen/Snapshot.cpp

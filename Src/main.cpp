@@ -25,7 +25,7 @@ namespace
 void PrintUsage(const std::string& executable)
 {
     std::cout
-        << "SoftRender - Vulkan Compute rasterizer\n"
+        << "SoftRender - Vulkan hardware rasterization\n"
         << "\n"
         << "Usage: " << executable << " [options]\n"
         << "\n"

@@ -2,22 +2,33 @@
 
 #include "Renderer/FrameData.h"
 #include "Renderer/LightingData.h"
-#include "Renderer/Vulkan/Compute.h"
+#include "Renderer/Vulkan/Graphics.h"
+#include "Renderer/Vulkan/Pipelines.h"
 #include "Common/Constants.h"
 
 #include <algorithm>
 #include <stdexcept>
 #include <string>
 
-using namespace Compute;
+using namespace Render;
 
 namespace
 {
 constexpr uint32_t ShadowPixels = SHADOW_SIZE * SHADOW_SIZE;
+constexpr VkDeviceSize LayerBytes = sizeof(uint32_t) * LAYER_WORDS;
+constexpr VkDeviceSize CounterOffset = 4 * sizeof(uint32_t);
+constexpr auto shaderStages = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
+                              VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+constexpr auto shaderAccess = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
 
-uint32_t Groups(uint32_t count, uint32_t size)
+void Barrier(VkCommandBuffer cmd, VkPipelineStageFlags src, VkAccessFlags writes,
+             VkPipelineStageFlags dst, VkAccessFlags reads)
 {
-    return count / size + (count % size != 0);
+    VkMemoryBarrier barrier{};
+    barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    barrier.srcAccessMask = writes;
+    barrier.dstAccessMask = reads;
+    vkCmdPipelineBarrier(cmd, src, dst, 0, 1, &barrier, 0, nullptr, 0, nullptr);
 }
 
 bool Directional(const Light& light)
@@ -29,23 +40,26 @@ bool Directional(const Light& light)
 struct VulkanRenderer::State
 {
     Device& gpu;
-    Kernels kernels;
+    Pipelines pipelines;
+    Graphics graphics;
     FrameData data;
     LightingData lighting;
-    std::array<Buffer,BindingCount> buffers;
+    std::array<Buffer,BufferCount> buffers;
     std::array<Buffer,Lights+1> staging;
+    Buffer counter;
 
-    explicit State(Device& device) : gpu(device), kernels(device)
+    explicit State(Device& device) : gpu(device), pipelines(device), graphics(device)
     {
-        kernels.Initialize();
+        pipelines.Initialize();
+        graphics.Initialize(pipelines.layout);
     }
 
     void Resize(Binding binding, VkDeviceSize bytes)
     {
-        if (bytes > kernels.limits.maxStorageBufferRange)
+        if (bytes > pipelines.limits.maxStorageBufferRange)
         {
             throw std::length_error("Storage buffer " + std::to_string(binding) + " requires " +
-                std::to_string(bytes) + " bytes, device limit " + std::to_string(kernels.limits.maxStorageBufferRange));
+                std::to_string(bytes) + " bytes, device limit " + std::to_string(pipelines.limits.maxStorageBufferRange));
         }
         buffers[binding].Resize(gpu,bytes);
     }
@@ -109,56 +123,55 @@ struct VulkanRenderer::State
 
     void Prepare(VkCommandBuffer cmd, const FrameInput& frame)
     {
-        const VkDeviceSize pixels = VkDeviceSize(frame.width)*frame.height;
-        if (!pixels || pixels > kernels.limits.maxStorageBufferRange/16)
+        const auto& limits = pipelines.limits;
+        const VkDeviceSize pixels = VkDeviceSize(frame.width) * frame.height;
+        const auto maxWidth = std::min({limits.maxImageDimension2D, limits.maxFramebufferWidth, limits.maxViewportDimensions[0]});
+        const auto maxHeight = std::min({limits.maxImageDimension2D, limits.maxFramebufferHeight, limits.maxViewportDimensions[1]});
+        if (!pixels || pixels > limits.maxStorageBufferRange / 16 || frame.width > maxWidth || frame.height > maxHeight)
         {
-            throw std::length_error("Invalid framebuffer size or Vulkan storage range exceeded");
+            throw std::length_error("Invalid framebuffer size or Vulkan device limit exceeded");
         }
-        if (frame.lights.size() > kernels.limits.maxStorageBufferRange/128)
+        if (frame.lights.size() > limits.maxStorageBufferRange / 128)
         {
             throw std::length_error("Too many lights for shadow table");
         }
         data.Update(frame);
-        SyncResources(cmd,frame);
+        SyncResources(cmd, frame);
         auto& h = data.header;
-        h.tileCount = Groups(h.width,TILE_SIZE)*Groups(h.height,TILE_SIZE);
-        // 候选空间按常见覆盖估算，溢出的单个桶由 Shader 完整重扫，不截层。
-        const VkDeviceSize overhead = 5 + 4ull*h.tileCount;
-        const VkDeviceSize maxRefs = kernels.limits.maxStorageBufferRange/4 - overhead;
-        h.referenceCapacity = static_cast<uint32_t>(std::min<VkDeviceSize>(maxRefs,
-            8ull*h.faceCount + 16ull*h.tileCount));
-        Upload(cmd,Frame,std::as_bytes(std::span(&h,1)),std::as_bytes(std::span(data.instances)));
-        Resize(Geometry,224ull*h.faceCount);
-        Resize(Tiles,4*(overhead+h.referenceCapacity));
-        Resize(Scene,16*pixels);
-        Resize(Output,8*pixels); // 前半为输出，后半缓存无抖动天空。
-        const auto historyBytes = frame.aa == AntiAliasingMode::Taa ? 32*pixels : 0;
-        Resize(PreviousHistory,historyBytes);
-        Resize(NextHistory,historyBytes);
+        h.hasBlend = lighting.hasBlend && h.faceCount != 0;
+        Upload(cmd, Frame, std::as_bytes(std::span(&h, 1)), std::as_bytes(std::span(data.instances)));
+        Resize(Scene, 16 * pixels);
+        Resize(Output, 8 * pixels); // 前半为输出，后半缓存无抖动天空。
+        const auto historyBytes = frame.aa == AntiAliasingMode::Taa ? 32 * pixels : 0;
+        Resize(PreviousHistory, historyBytes);
+        Resize(NextHistory, historyBytes);
 
-        // 双份阴影参数按原灯序寻址，仅为启用的平行光分配深度图。
-        const auto maps = std::count_if(frame.lights.begin(),frame.lights.end(),Directional);
-        const VkDeviceSize depthBytes = 4ull*maps*ShadowPixels;
-        Resize(ShadowMaps,128ull*h.lightCount);
-        Resize(Depths,2*depthBytes);
-        if (depthBytes)
+        // 链表容量是每次绘制的预算。至少能容纳一个像素上所有源三角形的片元。
+        const auto capacity = std::min<VkDeviceSize>(limits.maxStorageBufferRange / LayerBytes,
+            std::max<VkDeviceSize>({2 * pixels, h.faceCount, 65536}));
+        Resize(Fragments, h.hasBlend ? capacity * LayerBytes : 0);
+        Resize(Coverage, CounterOffset + (h.hasBlend ? 4 * (pixels + 1) : 0));
+        if (h.useFxaa)
         {
-            vkCmdFillBuffer(cmd,buffers[Depths].handle,h.shadowSlot*depthBytes,depthBytes,65535);
+            vkCmdFillBuffer(cmd, buffers[Coverage].handle, 0, 8, UINT32_MAX);
+            vkCmdFillBuffer(cmd, buffers[Coverage].handle, 8, 8, 0);
         }
-        vkCmdFillBuffer(cmd,buffers[Tiles].handle,0,8,UINT32_MAX);
-        vkCmdFillBuffer(cmd,buffers[Tiles].handle,8,overhead*4-8,0);
+
+        // 当前和上一帧的 D16 阴影按启用的平行光连续存储。
+        const auto maps = std::count_if(frame.lights.begin(), frame.lights.end(), Directional);
+        Resize(ShadowMaps, 128ull * h.lightCount);
+        Resize(Depths, 2ull * maps * ShadowPixels * sizeof(uint16_t));
+        graphics.Resize({h.width, h.height}, maps != 0);
+        pipelines.Update(buffers, h.shadowSlot != 0, graphics.RadianceDepth(), graphics.SurfaceChange());
+        pipelines.Bind(cmd);
+        Barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT, shaderStages, shaderAccess);
     }
 
-    void RecordCompute(VkCommandBuffer cmd, const FrameInput& frame)
+    void DrawShadows(VkCommandBuffer cmd, const FrameInput& frame)
     {
         const auto& h = data.header;
-        const uint32_t faces = Groups(h.faceCount,GEOMETRY_GROUP);
-        const uint32_t x = Groups(h.width,TILE_SIZE), y = Groups(h.height,TILE_SIZE);
-        kernels.Bind(cmd,buffers,h.shadowSlot != 0);
-        kernels.Barrier();
-
-        // 投射者按局部网格取世界位置，与主相机裁剪独立。
-        uint32_t offset = static_cast<uint32_t>(h.shadowSlot*buffers[Depths].size/8);
+        uint32_t offset = static_cast<uint32_t>(h.shadowSlot * buffers[Depths].size / (2 * sizeof(uint16_t)));
         for (uint32_t i = 0; i < h.lightCount; ++i)
         {
             const auto& light = frame.lights[i];
@@ -166,39 +179,99 @@ struct VulkanRenderer::State
             {
                 continue;
             }
-            kernels.SetShadow({glm::vec4(light.getDirection(),0),i,offset});
-            kernels.Dispatch(Pass::Fit,1);
-            kernels.Barrier();
-            kernels.Dispatch(Pass::Cast,faces);
+            pipelines.SetShadow(cmd, {glm::vec4(light.getDirection(), 0), i, offset});
+            pipelines.Dispatch(cmd, Pass::Fit, 1);
+            Barrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                    VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+            graphics.DrawShadow(cmd, 3 * h.faceCount, buffers[Depths].handle, offset * sizeof(uint16_t));
             offset += ShadowPixels;
         }
+    }
 
-        kernels.Dispatch(Pass::Clip,faces);
-        kernels.Barrier();
-        kernels.Dispatch(Pass::Allocate,Groups(2*h.tileCount,GEOMETRY_GROUP));
-        kernels.Barrier();
-        kernels.Dispatch(Pass::Fill,faces);
-        kernels.Barrier();
-        kernels.Dispatch(Pass::Visibility,x,y);
-        kernels.Barrier();
-        kernels.Dispatch(Pass::Resolve,x,y);
+    bool Overflowed(VkCommandBuffer& cmd, VkExtent2D size)
+    {
+        const auto capacity = buffers[Fragments].size / LayerBytes;
+        if (VkDeviceSize(size.width) * size.height * data.header.faceCount <= capacity)
+        {
+            return false;
+        }
+        // 只读回一个计数。等待结束后重新绑定描述符，矩阵、历史和天空仍属于同一帧。
+        counter.Resize(gpu, sizeof(uint32_t), true);
+        const VkBufferCopy copy{CounterOffset, 0, sizeof(uint32_t)};
+        vkCmdCopyBuffer(cmd, buffers[Coverage].handle, counter.handle, 1, &copy);
+        Barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+        gpu.Submit();
+        cmd = gpu.Begin();
+        pipelines.Bind(cmd);
+        return counter.ReadCounter() > capacity;
+    }
+
+    void DrawRegion(VkCommandBuffer& cmd, VkRect2D region)
+    {
+        const auto& h = data.header;
+        if (h.hasBlend)
+        {
+            // 保留已合成区域的 FXAA 边界，只重置计数和链表头。
+            Barrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                    VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT | shaderStages,
+                    VK_ACCESS_TRANSFER_WRITE_BIT | shaderAccess);
+            vkCmdFillBuffer(cmd, buffers[Coverage].handle, CounterOffset, VK_WHOLE_SIZE, 0);
+        }
+        Barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, shaderAccess);
+        graphics.DrawScene(cmd, 3 * h.faceCount, h.hasBlend, region);
+        if (h.hasBlend)
+        {
+            Barrier(cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    shaderAccess | VK_ACCESS_TRANSFER_READ_BIT);
+            if (Overflowed(cmd, region.extent))
+            {
+                // 视口和投影保持不变，沿长边二分剪刀矩形。只有完整的片元链才参与合成。
+                VkRect2D second = region;
+                const bool splitX = region.extent.width >= region.extent.height;
+                auto& firstSize = splitX ? region.extent.width : region.extent.height;
+                auto& secondSize = splitX ? second.extent.width : second.extent.height;
+                auto& secondStart = splitX ? second.offset.x : second.offset.y;
+                firstSize /= 2;
+                secondSize -= firstSize;
+                secondStart += static_cast<int32_t>(firstSize);
+                DrawRegion(cmd, region);
+                DrawRegion(cmd, second);
+                return;
+            }
+        }
+        pipelines.Resolve(cmd, region);
+    }
+
+    RecordedFrame Record(const FrameInput& frame)
+    {
+        VkCommandBuffer cmd = gpu.Begin();
+        Prepare(cmd, frame);
+        DrawShadows(cmd, frame);
+        DrawRegion(cmd, {{0, 0}, {frame.width, frame.height}});
         if (frame.aa != AntiAliasingMode::Off)
         {
-            kernels.Barrier();
-            kernels.Dispatch(frame.aa == AntiAliasingMode::Taa ? Pass::Taa : Pass::Fxaa,x,y);
+            Barrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, shaderAccess);
+            pipelines.Dispatch(cmd, frame.aa == AntiAliasingMode::Taa ? Pass::Taa : Pass::Fxaa,
+                               (frame.width + PIXEL_GROUP - 1) / PIXEL_GROUP,
+                               (frame.height + PIXEL_GROUP - 1) / PIXEL_GROUP);
         }
-        kernels.Barrier(true);
+        Barrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+        return {cmd, buffers[Output].handle};
     }
 };
 
 VulkanRenderer::VulkanRenderer(Device& device) : state(std::make_unique<State>(device)) {}
 VulkanRenderer::~VulkanRenderer() = default;
 
-VkBuffer VulkanRenderer::Record(VkCommandBuffer command, const FrameInput& frame)
+VulkanRenderer::RecordedFrame VulkanRenderer::Record(const FrameInput& frame)
 {
-    state->Prepare(command,frame);
-    state->RecordCompute(command,frame);
-    return state->buffers[Output].handle;
+    return state->Record(frame);
 }
 
 void VulkanRenderer::ResetHistory()

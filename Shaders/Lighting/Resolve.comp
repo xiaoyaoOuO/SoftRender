@@ -1,106 +1,88 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-#include "Raster/Fragment.glsl"
-#include "Shadow.glsl"
-#include "Shade.glsl"
-layout(local_size_x = TILE_SIZE, local_size_y = TILE_SIZE) in;
+#include "Common/Pixels.glsl"
+#include "Common/Material.glsl"
+#include "Raster/Coverage.glsl"
+#include "Environment.glsl"
 
-vec3 illuminate(uint key, vec2 p, out uint change)
-{
-    Triangle t;
-    covered(key,p,t);
-    Attributes attr = interpolate(key,t);
-    Face face = faces[key / MAX_FANS];
-    Instance obj = instances[face.objectId];
-    vec4 position = vec4(0);
-    vec3 normal = vec3(0), color = vec3(0);
-    for (int i = 0; i < 3; ++i) {
-        Vertex v = face.v[i];
-        position += v.position * attr.weights[i];
-        normal += normalize(mat3(obj.normalMatrix) * v.normalU.xyz) * attr.weights[i];
-        color = min(color + clamp(v.colorV.xyz*attr.colorWeights[i],0.0,1.0),vec3(1));
-    }
-    return shade(face.materialId,(obj.model*position).xyz,normalize(normal),color,
-                 attr.uv,attr.dx,attr.dy,change);
-}
+layout(local_size_x = PIXEL_GROUP, local_size_y = PIXEL_GROUP) in;
+layout(binding = 14) uniform sampler2D radianceDepth;
+layout(binding = 15) uniform usampler2D surfaceChange;
+layout(push_constant) uniform Region { uvec2 origin, extent; };
 
-// 在同一像素内逐层选取下一个最远的透明片元，常数空间且不限制层数。
-// 同深度后提交者先混合，保证先提交者位于前方。
-bool nextLayer(Bucket bucket, vec2 p, float limit, uint lastKey,
-               out uint selected, out float depth, out float alpha)
+// 每个像素只由一个线程访问。按从远到近插入，同深度后提交的面先混合。
+vec3 composite(uint head, vec3 rgb)
 {
-    selected = NONE;
-    depth = -2.0;
-    for (uint i = 0; i < bucket.count; ++i) {
-        uint key = candidate(bucket,i,true);
-        Triangle t;
-        if (key == NONE || !covered(key,p,t))
+    uint sorted = 0u;
+    while (head != 0u)
+    {
+        uint node = head - 1u;
+        Layer layer = layers[node];
+        uint prev = 0u, cur = sorted;
+        while (cur != 0u)
         {
-            continue;
+            Layer other = layers[cur - 1u];
+            if (layer.depth > other.depth || (layer.depth == other.depth && layer.face > other.face))
+            {
+                break;
+            }
+            prev = cur;
+            cur = other.next;
         }
-        float z = planeDepth(t);
-        if (z > limit || (z == limit && (lastKey == NONE || key >= lastKey)))
+        layers[node].next = cur;
+        if (prev == 0u)
         {
-            continue;
+            sorted = head;
         }
-        if (z < depth || (z == depth && key < selected))
+        else
         {
-            continue;
+            layers[prev - 1u].next = head;
         }
-        float a = opacity(key,t);
-        if (a <= 0.0)
-        {
-            continue;
-        }
-        selected = key;
-        depth = z;
-        alpha = a;
+        head = layer.next;
     }
-    return selected != NONE;
+    while (sorted != 0u)
+    {
+        Layer layer = layers[sorted - 1u];
+        rgb = mix(rgb, vec3(layer.r, layer.g, layer.b), layer.alpha);
+        sorted = layer.next;
+    }
+    return rgb;
 }
 
 void main()
 {
-    uvec2 xy = gl_GlobalInvocationID.xy;
-    if (xy.x >= width || xy.y >= height)
+    uvec2 local = gl_GlobalInvocationID.xy;
+    if (any(greaterThanEqual(local, extent)))
     {
         return;
     }
-    uint index = xy.y*width+xy.x;
-    Pixel pixel = pixels[index];
-    vec2 p = vec2(xy)+0.5;
-    uint change = 0;
-    vec3 color;
-    // 刷新时连被遮挡的像素一起写入，相机平移或物体移动后可直接复用。
-    uint skyIndex = width*height+index;
-    if (refreshSky != 0) {
-        vec2 ndc = p * (2.0/vec2(width,height)) - 1.0;
-        vec3 ray = (skyMatrix * vec4(ndc.x,-ndc.y,-1,1)).xyz;
+    uvec2 xy = origin + local;
+    uint index = xy.y * width + xy.x;
+    uint skyIndex = width * height + index;
+    if (refreshSky != 0u)
+    {
+        vec2 ndc = (vec2(xy) + 0.5) * (2.0 / vec2(width, height)) - 1.0;
+        vec3 ray = (skyMatrix * vec4(ndc.x, -ndc.y, -1, 1)).xyz;
         outputColor[skyIndex] = sampleSky(ray);
     }
-    if (pixel.surface == 0) {
-        color = decodeColor(outputColor[skyIndex]);
-    } else {
-        color = illuminate(pixel.color,p,change);
-    }
 
-    Bucket bucket = candidates(xy,true);
-    uint lastKey = NONE, key;
-    float limit = uintBitsToFloat(pixel.flags), depth, alpha;
-    while (nextLayer(bucket,p,limit,lastKey,key,depth,alpha)) {
-        uint unused;
-        color = mix(color,illuminate(key,p,unused),alpha);
-        lastKey = key;
-        limit = depth;
+    uvec2 info = texelFetch(surfaceChange, ivec2(xy), 0).xy;
+    vec4 hit = texelFetch(radianceDepth, ivec2(xy), 0);
+    vec3 rgb = info.x == 0u ? decodeColor(outputColor[skyIndex]) : hit.rgb;
+    float depth = info.x == 0u ? uintBitsToFloat(0x7f7fffffu) : hit.w;
+    uint head = hasBlend != 0u ? heads[index] : 0u;
+    if (head != 0u)
+    {
+        rgb = composite(head, rgb);
     }
-    if (pixel.surface != 0 || lastKey != NONE) {
-        atomicMin(minX,xy.x);
-        atomicMin(minY,xy.y);
-        atomicMax(maxX,xy.x);
-        atomicMax(maxY,xy.y);
+    if (useFxaa != 0u && (info.x != 0u || head != 0u))
+    {
+        atomicMin(minX, xy.x);
+        atomicMin(minY, xy.y);
+        atomicMax(maxX, xy.x);
+        atomicMax(maxY, xy.y);
     }
-    pixel.flags = (change << 8) | uint(lastKey != NONE);
-    pixel.color = encodeColor(color);
-    pixels[index] = pixel;
-    outputColor[index] = pixel.color;
+    uint color = encodeColor(rgb);
+    pixels[index] = Pixel(color, depth, info.x, (info.y << 8) | uint(head != 0u));
+    outputColor[index] = color;
 }

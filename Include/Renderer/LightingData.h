@@ -19,6 +19,7 @@ struct LightingData
     std::array<std::vector<std::uint32_t>, 4> buffers;
     bool textureChanged = false;
     bool environmentChanged = false;
+    bool hasBlend = false;
 
 private:
     std::vector<std::uint64_t> textureIds;

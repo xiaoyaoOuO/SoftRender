@@ -1,3 +1,5 @@
+float pow5(float x) { return x * x * x * x * x; }
+
 layout(std430, binding = 4) readonly buffer EnvironmentBuffer
 {
     uvec2 sky;

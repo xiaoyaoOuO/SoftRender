@@ -1,4 +1,4 @@
-# SoftRender · Vulkan Compute
+# SoftRender · Vulkan 硬件光栅化
 
 迁移开发分支为 `codex/vulkan-mobile`，基于 `main` 的 `2c3ca78e8763caa72512a96a2ed9b88c1d9b8ffa`。本地归档分支 `codex/archive-cpu` 指向该提交。旧版工作区已有的 CMake 修改与 README 草稿不属于归档提交。当前构建没有 CPU 渲染目标、线程池或后端切换入口。
 
@@ -23,7 +23,13 @@ cmake --build --preset mingw64-release --target run
 cmake --build --preset mingw64-release --target screenshot
 ```
 
-将预设换成 `mingw64-debug` 可构建调试版。Release 程序位于 `build/mingw64-release/bin/SoftRender.exe`，旁边需要 `SDL2.dll`。截图目标生成 `build/mingw64-release/screenshot.ppm`。Windows Vulkan 驱动需提供 Vulkan 1.1、128 线程工作组、每阶段和每描述符集至少 14 个存储缓冲。窗口模式需同一队列支持图形、计算和呈现，并有可用的 RGBA8 或 BGRA8 UNORM 表面。设备不兼容时查看控制台错误。
+将预设换成 `mingw64-debug` 可构建调试版。Release 程序位于 `build/mingw64-release/bin/SoftRender.exe`，旁边需要 `SDL2.dll`。截图目标生成 `build/mingw64-release/screenshot.ppm`。
+
+## 设备要求
+
+- Vulkan 1.1，同一队列支持图形和计算。窗口模式还需该队列支持呈现，并有可用的 RGBA8 或 BGRA8 UNORM 表面。无窗口模式也使用硬件光栅化。
+- 128 线程计算工作组，每阶段和每描述符集至少 14 个存储缓冲。透明片元链表需要 `fragmentStoresAndAtomics`。
+- 主相机使用 D32_SFLOAT 深度附件及可采样的 R32G32B32A32_SFLOAT、R32G32_UINT 颜色附件。平行光使用可复制到缓冲的 D16_UNORM 深度附件。设备不兼容时查看控制台错误。
 
 ## 资源与许可
 
@@ -60,6 +66,7 @@ $exe = '.\build\mingw64-release\bin\SoftRender.exe'
 
 1. `Application` 协调时钟、输入和编辑。编辑完成后，`World::BuildFrameInput` 按提交顺序借用场景网格。几何上传和时域历史失效分开跟踪。
 2. `FrameData` 和 `LightingData` 负责矩阵、数据布局和资源版本。Vulkan 对象只出现在渲染和平台代码中。单队列、单帧在途，重用内存前等待上次提交完成。
-3. `VulkanRenderer` 录制计算命令。平行光从未裁剪网格生成阴影。主相机裁剪结果按原面和扇形编号寻址，按 8×8 像素分桶。桶容量不足时遍历完整候选。透明层逐像素从远到近反复选取，同深度用提交键排序。
-4. `Resolve` 共享 PBR、LTC、IBL 和贴图采样，在线性空间合成后编码。天空只受环境、尺寸、相机旋转和投影影响。TAA 和 FXAA 读取独立的当前帧图，防止邻域读到本帧已经滤波的像素。
-5. `Presenter` 将同一张场景图复制到 UI 纹理或显示，`Snapshot` 仅在有快照请求时读回。轮廓与 UI 均不进入场景像素。
+3. `VulkanRenderer` 先用 `Fit.comp` 为每盏平行光拟合投影。`Graphics` 用独立于主相机的绘制命令生成阴影深度图，保留两帧深度供 PCF 和 TAA 使用。阴影和主相机共用网格，均由硬件执行裁剪、三角形覆盖测试、插值和深度测试。
+4. 主相机先绘制 Opaque 和 Mask，再绘制只测试深度的 Blend。片元着色器共享 PBR、LTC、IBL 和贴图采样逻辑。两次绘制沿用原始面序，实体等深时先提交的面可见。
+5. `Resolve.comp` 从每个像素的透明片元链表中按深度排序，等深时后提交的面先混合。在线性空间合成实体、天空和透明片元后编码。可能超出链表容量时，程序读回 4 字节计数。若溢出，程序沿长边二分绘制区域，用相同视口重新绘制后分别合成。高重叠场景会增加同步和重绘成本。
+6. TAA 或 FXAA 在整幅画面合成后运行。`Presenter` 将结果复制到 UI 纹理或显示，`Snapshot` 仅在有快照请求时读回场景像素。轮廓与 UI 均不进入场景像素。

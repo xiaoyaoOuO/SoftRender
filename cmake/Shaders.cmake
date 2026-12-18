@@ -8,10 +8,11 @@ set(shader_dir "${CMAKE_CURRENT_BINARY_DIR}/shaders")
 file(MAKE_DIRECTORY "${shader_dir}")
 target_include_directories(SoftRender PRIVATE "${shader_dir}")
 set(shader_header "#pragma once\n#include <cstdint>\nnamespace Shader {\n")
-foreach(pass IN ITEMS Geometry/Clip Raster/Allocate Raster/Fill Raster/Visibility
-                      Lighting/Fit Lighting/Cast Lighting/Resolve AA/Taa AA/Fxaa)
-    get_filename_component(name "${pass}" NAME)
-    set(source "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/${pass}.comp")
+foreach(pass IN ITEMS Raster/Scene.vert Raster/Opaque.frag Raster/Blend.frag
+                      Lighting/Fit.comp Lighting/Shadow.vert Lighting/Mask.frag
+                      Lighting/Resolve.comp AA/Taa.comp AA/Fxaa.comp)
+    get_filename_component(name "${pass}" NAME_WE)
+    set(source "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/${pass}")
     set(output "${shader_dir}/${name}.inc")
     add_custom_command(OUTPUT "${output}"
         COMMAND "${GLSLC}" --target-env=vulkan1.1 -I "${CMAKE_CURRENT_SOURCE_DIR}/Shaders"

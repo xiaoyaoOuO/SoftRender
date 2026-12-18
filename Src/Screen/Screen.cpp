@@ -325,8 +325,7 @@ bool Screen::Present(const FrameInput& frame)
     }
 
     Device& gpu = session->gpu;
-    const auto command = gpu.Begin();
-    const auto pixels = session->renderer->Record(command, frame);
+    const auto [command, pixels] = session->renderer->Record(frame);
     Snapshot snapshot(gpu);
     if (!config.snapshotPath.empty())
     {

@@ -1,8 +1,12 @@
 #include "ShadowMap.glsl"
 
+// D16 深度附件按原样复制，一个 32 位字含两个相邻纹素。
+layout(std430, binding = 9) readonly buffer Depths { uint shadowDepth[]; };
+
 uint depthAt(ShadowMap m, uvec2 xy)
 {
-    return shadowDepth[m.offset+xy.y*SHADOW_SIZE+xy.x];
+    uint index = m.offset + xy.y * SHADOW_SIZE + xy.x;
+    return (shadowDepth[index / 2u] >> (16u * (index & 1u))) & 65535u;
 }
 
 float visibility(ShadowMap m, vec3 p, vec3 normal, float nDotL)

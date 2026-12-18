@@ -227,10 +227,12 @@ void LightingData::Build(std::span<const Material* const> materials, std::span<c
     }
 
     materialBuffer.clear();
+    hasBlend = false;
     const Material fallback;
     for (std::size_t i = 0; i < materials.size(); ++i)
     {
         const Material& m = materials[i] ? *materials[i] : fallback;
+        hasBlend |= m.GetAlphaMode() == AlphaMode::Blend && m.GetOpacity() > 0.0f;
         Append(materialBuffer, MaterialData{
             {m.GetDiffuse(), m.GetRoughness()}, {m.GetAmbient(), m.GetMetallic()},
             {m.GetEmissive(), m.GetOpacity()}, textureOffsets[2 * i], textureOffsets[2 * i + 1],

@@ -1,9 +1,8 @@
 #include "Renderer/FrameData.h"
-#include "Common/Constants.h"
 
 #include <stdexcept>
 
-namespace Compute
+namespace Render
 {
 namespace
 {
@@ -36,9 +35,9 @@ std::vector<Face> PackMesh(const FrameInput& frame)
     size_t count = 0;
     for (const auto& mesh : frame.instances)
     {
-        if (mesh.triangles.size() > UINT32_MAX / MAX_FANS - count)
+        if (mesh.triangles.size() > UINT32_MAX / 3 - count)
         {
-            throw std::length_error("Scene exceeds the primitive key range");
+            throw std::length_error("Scene exceeds the Vulkan draw vertex count");
         }
         count += mesh.triangles.size();
     }
@@ -86,8 +85,9 @@ void FrameData::Update(const FrameInput& frame)
     header.height = frame.height;
     header.lightCount = static_cast<uint32_t>(frame.lights.size());
     header.cameraPosition = glm::vec4(frame.cameraPosition, 1);
-    header.previousProjectionDepth = header.projectionDepth;
-    header.projectionDepth = frame.projection[2][2];
+    header.useFxaa = frame.aa == AntiAliasingMode::Fxaa;
+    header.previousProjectionDepth = projectionDepth;
+    projectionDepth = frame.projection[2][2];
     header.jitter = taa ? glm::vec2(Halton(sample+1,2),Halton(sample+1,3))-0.5f : glm::vec2(0);
 
     // 天空只使用无抖动投影和相机旋转，平移不会改变背景方向。

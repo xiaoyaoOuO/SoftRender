@@ -1,9 +1,10 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 
-#include "Common/Frame.glsl"
+#include "Common/Pixels.glsl"
+#include "Raster/Coverage.glsl"
 
-layout(local_size_x = TILE_SIZE, local_size_y = TILE_SIZE) in;
+layout(local_size_x = PIXEL_GROUP, local_size_y = PIXEL_GROUP) in;
 
 vec3 rgb8(ivec2 p)
 {

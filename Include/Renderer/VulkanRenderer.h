@@ -6,15 +6,20 @@
 struct Device;
 struct FrameInput;
 
-// 只录制场景计算。提交、等待、显示和快照均由调用方控制。
+// 图形和计算共用单帧命令。透明片元可能溢出时，在合成前提交并检查计数。
 class VulkanRenderer
 {
 public:
     explicit VulkanRenderer(Device& device);
     ~VulkanRenderer();
 
-    // 单帧在途。返回紧密排列、从上到下的 RGBA8 缓冲，可直接用作传输源。
-    VkBuffer Record(VkCommandBuffer command, const FrameInput& frame);
+    // 返回仍在录制的命令和紧密排列、从上到下的 RGBA8 缓冲，供显示或快照使用。
+    struct RecordedFrame
+    {
+        VkCommandBuffer command;
+        VkBuffer pixels;
+    };
+    RecordedFrame Record(const FrameInput& frame);
     void ResetHistory();
 
 private:

@@ -1,8 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-#include "Common/Mesh.glsl"
-#include "Common/Material.glsl"
-#include "ShadowMap.glsl"
+#define WRITE_SHADOW_MAP
+#include "Caster.glsl"
 layout(local_size_x = FIT_GROUP) in;
 
 shared vec3 low[FIT_GROUP], high[FIT_GROUP];

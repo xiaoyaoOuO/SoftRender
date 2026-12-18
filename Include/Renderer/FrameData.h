@@ -3,7 +3,7 @@
 #include "Renderer/FrameInput.h"
 #include <cstddef>
 
-namespace Compute
+namespace Render
 {
 struct VertexData
 {
@@ -23,9 +23,9 @@ struct FrameHeader
     glm::vec4 cameraPosition;
     std::uint32_t width, height, faceCount, hasHistory;
     glm::vec2 jitter;
-    float projectionDepth, previousProjectionDepth;
-    std::uint32_t tileCount, referenceCapacity, shadowSlot, lightCount;
-    std::uint32_t refreshSky, padding[3]{};
+    std::uint32_t useFxaa;
+    float previousProjectionDepth;
+    std::uint32_t shadowSlot, lightCount, refreshSky, hasBlend;
 };
 
 struct Instance
@@ -35,8 +35,8 @@ struct Instance
 };
 
 static_assert(sizeof(Face) == 160 && offsetof(Face, object) == 144);
-static_assert(sizeof(FrameHeader) == 208 && offsetof(FrameHeader, jitter) == 160 &&
-              offsetof(FrameHeader, refreshSky) == 192);
+static_assert(sizeof(FrameHeader) == 192 && offsetof(FrameHeader, jitter) == 160 &&
+              offsetof(FrameHeader, refreshSky) == 184);
 static_assert(sizeof(Instance) == 208 && offsetof(Instance, previousClip) == 128);
 
 std::vector<Face> PackMesh(const FrameInput& frame);
@@ -49,6 +49,7 @@ struct FrameData
     FrameHeader header{};
     std::vector<Instance> instances;
     glm::mat4 previousVP{1};
+    float projectionDepth = 0;
     std::uint32_t sample = 0;
     bool valid = false;
 };

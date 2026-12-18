@@ -1,6 +1,6 @@
 # Android arm64 构建
 
-本目录是单模块 Gradle 工程。SDLActivity 从同一份 SDL2 源码构建 Java 入口和原生库，加载 `libSDL2.so`、`libmain.so`。两端共用仓库根目录的 CMake 目标、场景数据、ImGui 和计算着色器。
+本目录是单模块 Gradle 工程。SDLActivity 从同一份 SDL2 源码构建 Java 入口和原生库，加载 `libSDL2.so`、`libmain.so`。两端共用仓库根目录的 CMake 目标、场景数据、ImGui、图形管线和计算着色器。
 
 ## 构建准备
 
@@ -16,7 +16,7 @@ gradle assembleDebug
 Get-ChildItem build/outputs/apk/debug/*.apk
 ```
 
-调试 APK 面向 Android 9 起的 arm64-v8a 设备。设备至少需支持 Vulkan 1.1、同一队列上的 Compute/Graphics/Present、每阶段和描述符集均能绑定 14 个存储缓冲，以及场景所需的缓冲区容量。构建成功后还需在目标设备上检查 Vulkan 能力和实际显存占用。
+调试 APK 面向 Android 9 起的 arm64-v8a 设备。设备需支持 Vulkan 1.1、同一队列上的 Graphics/Compute/Present、`fragmentStoresAndAtomics` 和每阶段及描述符集至少 14 个存储缓冲。颜色与深度附件要求见 [Vulkan 设备要求](../../VULKAN.md#设备要求)。构建成功后还需在目标设备上检查 Vulkan 能力和实际显存占用。
 
 ## 包内容与输入
 

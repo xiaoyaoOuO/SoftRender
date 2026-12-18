@@ -16,24 +16,9 @@ layout(std430, binding = 0) readonly buffer Frame {
     vec4 cameraPosition;
     uint width, height, faceCount, hasHistory;
     vec2 jitter;
-    float projectionDepth, previousProjectionDepth;
-    uint tileCount, referenceCapacity, shadowSlot, lightCount;
-    uint refreshSky;
+    uint useFxaa;
+    float previousProjectionDepth;
+    uint shadowSlot, lightCount, refreshSky, hasBlend;
     Instance instances[];
 };
-
-layout(std430, binding = 7) buffer Tiles {
-    uint minX, minY, maxX, maxY;
-    uint referenceCount;
-    uint bins[];
-};
-
-struct Pixel {
-    uint color;
-    float depth;
-    uint surface;
-    uint flags;
-};
-layout(std430, binding = 10) buffer Scene { Pixel pixels[]; };
-layout(std430, binding = 11) buffer Result { uint outputColor[]; };
 #endif

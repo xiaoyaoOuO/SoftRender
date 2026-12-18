@@ -1,4 +1,5 @@
 #include "Renderer/Vulkan/Device.h"
+#include "Renderer/Vulkan/Pipelines.h"
 
 #include <SDL.h>
 #include <SDL_vulkan.h>
@@ -41,7 +42,7 @@ std::optional<uint32_t> SelectQueue(VkPhysicalDevice gpu, VkSurfaceKHR surface)
     for (uint32_t index = 0; index < count; ++index)
     {
         const auto flags = families[index].queueFlags;
-        if (!(flags & VK_QUEUE_COMPUTE_BIT))
+        if (!(flags & VK_QUEUE_COMPUTE_BIT) || !(flags & VK_QUEUE_GRAPHICS_BIT))
         {
             continue;
         }
@@ -51,12 +52,27 @@ std::optional<uint32_t> SelectQueue(VkPhysicalDevice gpu, VkSurfaceKHR surface)
         }
         VkBool32 present{};
         CheckVulkan(vkGetPhysicalDeviceSurfaceSupportKHR(gpu, index, surface, &present), "Query present support");
-        if ((flags & VK_QUEUE_GRAPHICS_BIT) && present)
+        if (present)
         {
             return index;
         }
     }
     return std::nullopt;
+}
+
+bool SupportsAttachments(VkPhysicalDevice gpu)
+{
+    const auto supports = [gpu](VkFormat format, VkFormatFeatureFlags required)
+    {
+        VkFormatProperties properties{};
+        vkGetPhysicalDeviceFormatProperties(gpu, format, &properties);
+        return (properties.optimalTilingFeatures & required) == required;
+    };
+    constexpr auto color = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+    return supports(VK_FORMAT_R32G32B32A32_SFLOAT, color) && supports(VK_FORMAT_R32G32_UINT, color) &&
+           supports(VK_FORMAT_D32_SFLOAT, VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) &&
+           supports(VK_FORMAT_D16_UNORM, VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT |
+                                        VK_FORMAT_FEATURE_TRANSFER_SRC_BIT);
 }
 
 void SelectDevice(Device& target)
@@ -70,6 +86,8 @@ void SelectDevice(Device& target)
     {
         VkPhysicalDeviceProperties properties{};
         vkGetPhysicalDeviceProperties(gpu, &properties);
+        VkPhysicalDeviceFeatures features{};
+        vkGetPhysicalDeviceFeatures(gpu, &features);
         const auto& limits = properties.limits;
         const char* reason = nullptr;
         const auto family = SelectQueue(gpu, target.surface);
@@ -77,7 +95,16 @@ void SelectDevice(Device& target)
         {
             reason = "Vulkan 1.1 required";
         }
-        else if (limits.maxPerStageDescriptorStorageBuffers < 14 || limits.maxDescriptorSetStorageBuffers < 14)
+        else if (!features.fragmentStoresAndAtomics)
+        {
+            reason = "fragmentStoresAndAtomics required for transparent surfaces";
+        }
+        else if (!SupportsAttachments(gpu))
+        {
+            reason = "required color or depth attachment formats unavailable";
+        }
+        else if (limits.maxPerStageDescriptorStorageBuffers < Render::BufferCount ||
+                 limits.maxDescriptorSetStorageBuffers < Render::BufferCount)
         {
             reason = "14 storage buffers per compute stage and descriptor set required";
         }
@@ -92,7 +119,7 @@ void SelectDevice(Device& target)
         }
         else if (!family)
         {
-            reason = target.surface ? "no combined compute/graphics/present queue" : "no compute queue";
+            reason = target.surface ? "no combined compute/graphics/present queue" : "no compute/graphics queue";
         }
         if (reason)
         {
@@ -112,7 +139,7 @@ void SelectDevice(Device& target)
     {
         throw std::runtime_error("No compatible Vulkan device");
     }
-    std::cout << "Vulkan Compute: " << selected.deviceName << '\n';
+    std::cout << "Vulkan Graphics + Compute: " << selected.deviceName << '\n';
 }
 } // namespace
 
@@ -149,8 +176,11 @@ void Device::Initialize(SDL_Window* window)
     queueInfo.queueCount = 1;
     queueInfo.pQueuePriorities = &priority;
     const char* swapchain = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+    VkPhysicalDeviceFeatures features{};
+    features.fragmentStoresAndAtomics = VK_TRUE;
     VkDeviceCreateInfo logical{};
     logical.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+    logical.pEnabledFeatures = &features;
     logical.queueCreateInfoCount = 1;
     logical.pQueueCreateInfos = &queueInfo;
     logical.enabledExtensionCount = window ? 1u : 0u;

@@ -14,6 +14,7 @@
       "binaryDir": "${sourceDir}/build/mingw64-release",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": true,
         "CMAKE_CXX_COMPILER": "C:/msys64/mingw64/bin/g++.exe",
         "CMAKE_MAKE_PROGRAM": "C:/msys64/mingw64/bin/ninja.exe"
       }

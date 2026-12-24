@@ -28,6 +28,7 @@ void Barrier(VkCommandBuffer cmd, VkPipelineStageFlags src, VkAccessFlags writes
     barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
     barrier.srcAccessMask = writes;
     barrier.dstAccessMask = reads;
+    // 插入内存屏障，让后续阶段能读到之前写入的数据，例如计算着色器刚算出的阴影投影参数。
     vkCmdPipelineBarrier(cmd, src, dst, 0, 1, &barrier, 0, nullptr, 0, nullptr);
 }
 
@@ -78,6 +79,7 @@ struct VulkanRenderer::State
         upload.Write(bytes);
         upload.Write(tail,bytes.size());
         const VkBufferCopy copy{0,0,size};
+        // 录制复制命令，把 CPU 写入暂存缓冲区的数据传到着色器使用的缓冲区。
         vkCmdCopyBuffer(cmd,upload.handle,buffers[binding].handle,1,&copy);
     }
 
@@ -153,7 +155,9 @@ struct VulkanRenderer::State
         Resize(Coverage, CounterOffset + (h.hasBlend ? 4 * (pixels + 1) : 0));
         if (h.useFxaa)
         {
+            // 将 minX、minY 填成无符号整数最大值，合成时再取最小值，确定 FXAA 范围的左边界和上边界。
             vkCmdFillBuffer(cmd, buffers[Coverage].handle, 0, 8, UINT32_MAX);
+            // 将 maxX、maxY 清零，合成时再取最大值，确定 FXAA 范围的右边界和下边界。
             vkCmdFillBuffer(cmd, buffers[Coverage].handle, 8, 8, 0);
         }
 
@@ -198,6 +202,7 @@ struct VulkanRenderer::State
         // 只读回一个计数。等待结束后重新绑定描述符，矩阵、历史和天空仍属于同一帧。
         counter.Resize(gpu, sizeof(uint32_t), true);
         const VkBufferCopy copy{CounterOffset, 0, sizeof(uint32_t)};
+        // 把 4 字节的透明片元计数复制到 CPU 可读的缓冲区，用来判断是否需要分区重绘。
         vkCmdCopyBuffer(cmd, buffers[Coverage].handle, counter.handle, 1, &copy);
         Barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
                 VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
@@ -216,6 +221,7 @@ struct VulkanRenderer::State
             Barrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                     VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT | shaderStages,
                     VK_ACCESS_TRANSFER_WRITE_BIT | shaderAccess);
+            // 从计数器所在位置开始填零，让本次绘制从空的透明片元链表开始。
             vkCmdFillBuffer(cmd, buffers[Coverage].handle, CounterOffset, VK_WHOLE_SIZE, 0);
         }
         Barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,

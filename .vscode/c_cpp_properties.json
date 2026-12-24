@@ -2,15 +2,22 @@
     "configurations": [
         {
             "name": "Win32",
+            "compilerPath": "C:/msys64/mingw64/bin/g++.exe",
+            "compileCommands": "${workspaceFolder}/build/mingw64-release/compile_commands.json",
             "includePath": [
-                "${workspaceFolder}/**"
+                "${workspaceFolder}/Include",
+                "${workspaceFolder}/Shaders",
+                "C:/msys64/mingw64/include/SDL2",
+                "${workspaceFolder}/build/vulkan-tools/include",
+                "${workspaceFolder}/build/mingw64-release/shaders",
+                "${workspaceFolder}/third_party/stb",
+                "${workspaceFolder}/third_party/imgui"
             ],
             "defines": [
-                "_DEBUG",
-                "UNICODE",
-                "_UNICODE"
+                "SDL_MAIN_HANDLED",
+                "NDEBUG"
             ],
-            "intelliSenseMode": "windows-msvc-x64",
+            "intelliSenseMode": "windows-gcc-x64",
             "cppStandard": "c++20"
         }
     ],

@@ -89,6 +89,7 @@ struct Window
         PrepareAndroidAssets();
 #endif
         editor = config.snapshotPath.empty();
+        // 创建支持 Vulkan 的 SDL 窗口，后续用它创建显示画面所需的窗口表面。
         handle = SDL_CreateWindow(config.title.c_str(), SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
                                   editor ? 1440 : config.width, editor ? 810 : config.height,
                                   SDL_WINDOW_RESIZABLE | SDL_WINDOW_VULKAN);
@@ -114,6 +115,7 @@ struct Window
         SDL_SetWindowMinimumSize(handle, 960, 540);
 #endif
         ConfigureEditorFonts(io);
+        // 为 Vulkan 窗口初始化 ImGui 的 SDL 平台后端，让编辑器能接收窗口和输入事件。
         if (!ImGui_ImplSDL2_InitForVulkan(handle))
         {
             throw std::runtime_error("Cannot initialize ImGui SDL2 backend");
@@ -154,6 +156,7 @@ struct Screen::Session
     {
         if (gpu.device)
         {
+            // 等设备上已提交的工作全部完成，再释放本次会话的渲染和显示资源。
             vkDeviceWaitIdle(gpu.device);
         }
     }
@@ -294,6 +297,7 @@ std::uint64_t Screen::BeginEditorFrame()
     {
         return 0;
     }
+    // 让 ImGui 的 Vulkan 后端准备新一帧，缺少字体纹理时先上传它，以便绘制文字。
     ImGui_ImplVulkan_NewFrame();
     ImGui_ImplSDL2_NewFrame();
     ImGui::NewFrame();

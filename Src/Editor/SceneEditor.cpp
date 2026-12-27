@@ -323,18 +323,56 @@ void DrawTouchMovement(Camera& camera, float deltaTime)
 }
 #endif
 
-void DrawViewport(World& world, bool showLights, std::optional<std::size_t> selectedLight,
-                  std::uint64_t frameTexture, int width, int height, const ImVec2& panelSize,
-                  float deltaTime)
+} // namespace
+
+void SceneEditor::DrawViewport(World& world, std::uint64_t frameTexture, int width, int height,
+                               const ImVec2& panelSize, float deltaTime)
 {
     ImGui::BeginChild("Viewport", panelSize, PanelFlags, ImGuiWindowFlags_NoScrollbar);
-    ImGui::TextUnformatted("Viewport");
+    const ImGuiIO& io = ImGui::GetIO();
+    if (!drag && !io.WantTextInput && !io.KeyCtrl && !io.KeyAlt && !io.KeySuper &&
+        !ImGui::IsAnyItemActive() && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup))
+    {
+        if (ImGui::IsKeyPressed(ImGuiKey_M, false))
+        {
+            tool = Tool::Move;
+        }
+        if (ImGui::IsKeyPressed(ImGuiKey_R, false))
+        {
+            tool = Tool::Rotate;
+        }
+    }
+    const auto option = [&](Tool mode, const char* label, const char* hint) {
+        if (ImGui::RadioButton(label, tool == mode))
+        {
+            tool = mode;
+        }
+        ImGui::SetItemTooltip("%s", hint);
+    };
+    option(Tool::Move, "Move", "M   Drag an object or a world axis to move it.");
     ImGui::SameLine();
+    option(Tool::Rotate, "Rotate", "R   Drag the object freely or drag a colored ring around a world axis.");
+    ImGui::SameLine();
+    option(Tool::Look, "Look", "Drag to turn the camera. Right drag works in any tool.");
 #ifdef __ANDROID__
-    ImGui::TextDisabled("%d x %d  |  Drag look", width, height);
     DrawTouchMovement(world.GetCamera(), deltaTime);
 #else
-    ImGui::TextDisabled("%d x %d  |  WASD/QE move, Shift fast, Drag look", width, height);
+    ImGui::SameLine();
+    const char* hint = "M/R tools  |  RMB look  |  WASD/QE move, Shift fast";
+    const float room = ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(hint).x;
+    if (room > 0)
+    {
+        ImGui::TextDisabled("%s", hint);
+        if (room > ImGui::CalcTextSize("  |  0000 x 0000").x)
+        {
+            ImGui::SameLine();
+            ImGui::TextDisabled("|  %d x %d", width, height);
+        }
+    }
+    else
+    {
+        ImGui::TextDisabled("RMB look");
+    }
 #endif
     ImGui::Separator();
 
@@ -343,34 +381,43 @@ void DrawViewport(World& world, bool showLights, std::optional<std::size_t> sele
     ImGui::GetWindowDrawList()->AddRectFilled(
         origin, {origin.x + available.x, origin.y + available.y}, IM_COL32(9, 12, 16, 255));
     const float fit = std::min(available.x / width, available.y / height);
-    ImVec2 imageMin = origin;
-    ImVec2 imageSize(0.0f, 0.0f);
     if (fit > 0.0f)
     {
-        imageSize = {width * fit, height * fit};
-        imageMin = {origin.x + (available.x - imageSize.x) * 0.5f,
-                    origin.y + (available.y - imageSize.y) * 0.5f};
+        const ImVec2 imageSize{width * fit, height * fit};
+        const ImVec2 imageMin{origin.x + (available.x - imageSize.x) * 0.5f,
+                              origin.y + (available.y - imageSize.y) * 0.5f};
         ImGui::GetWindowDrawList()->AddImage(
             static_cast<ImTextureID>(frameTexture),
             imageMin, {imageMin.x + imageSize.x, imageMin.y + imageSize.y});
-    }
-    bool viewportActive = false;
-    bool viewportJustActivated = false;
-    if (available.x > 0.0f && available.y > 0.0f)
-    {
-        ImGui::InvisibleButton("##viewport-canvas", available,
+
+        // 只让图像区域响应按下，按住后移出图像仍由同一次拖拽接管。
+        ImGui::SetCursorScreenPos(imageMin);
+        ImGui::InvisibleButton("##viewport-canvas", imageSize,
                                ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
-        viewportActive = ImGui::IsItemActive();
-        viewportJustActivated = ImGui::IsItemActivated();
+        const bool look = ImGui::IsItemActive() && !drag &&
+                          (tool == Tool::Look || ImGui::IsMouseDown(ImGuiMouseButton_Right));
+        if (!drag)
+        {
+            UpdateCameraControls(world, look, ImGui::IsItemActivated(), deltaTime);
+        }
+        if (showLights)
+        {
+            DrawLightOutlines(world, selectedLight, imageMin, imageSize);
+        }
+        if (!look && tool != Tool::Look)
+        {
+            EditViewport(world, imageMin, imageSize);
+        }
     }
-    UpdateCameraControls(world, viewportActive, viewportJustActivated, deltaTime);
-    if (fit > 0.0f && showLights)
+    else
     {
-        DrawLightOutlines(world, selectedLight, imageMin, imageSize);
+        drag.reset();
     }
     ImGui::EndChild();
 }
 
+namespace
+{
 std::string MaterialLabel(const Material& material, std::size_t index)
 {
     return std::to_string(index + 1) + "  " +
@@ -456,7 +503,7 @@ void SceneEditor::Draw(World& world, std::uint64_t frameTexture, int renderWidth
     // 竖屏时把视口移到两栏上方，保留同一组场景操作与输入逻辑。
     if (stacked)
     {
-        DrawViewport(world, showLights, selectedLight, frameTexture, renderWidth, renderHeight,
+        DrawViewport(world, frameTexture, renderWidth, renderHeight,
                      {available.x, height * 0.4f}, deltaTime);
         height = height * 0.6f - ImGui::GetStyle().ItemSpacing.y;
     }
@@ -467,7 +514,7 @@ void SceneEditor::Draw(World& world, std::uint64_t frameTexture, int renderWidth
     ImGui::SameLine();
     if (!stacked)
     {
-        DrawViewport(world, showLights, selectedLight, frameTexture, renderWidth, renderHeight,
+        DrawViewport(world, frameTexture, renderWidth, renderHeight,
                      {available.x - leftWidth - rightWidth - 2 * gap, height}, deltaTime);
         ImGui::SameLine();
     }
@@ -513,6 +560,7 @@ void SceneEditor::SelectInitialItem(const World& world)
 
 void SceneEditor::SelectObject(const std::shared_ptr<Object>& object)
 {
+    drag.reset();
     selectedLight.reset();
     selection = object;
     materialIndex = 0;
@@ -522,6 +570,25 @@ void SceneEditor::SelectObject(const std::shared_ptr<Object>& object)
     if (object)
     {
         const MeshView mesh = object->GetLocalMesh();
+        if (const auto* model = dynamic_cast<const Model*>(object.get()))
+        {
+            boundsMin = model->GetMesh().boundsMin;
+            boundsMax = model->GetMesh().boundsMax;
+        }
+        else
+        {
+            boundsMin = glm::vec3(FLT_MAX);
+            boundsMax = glm::vec3(-FLT_MAX);
+            for (const auto& face : mesh.triangles)
+            {
+                for (const Vertex& vertex : face)
+                {
+                    const glm::vec3 p(vertex.getPosition());
+                    boundsMin = glm::min(boundsMin, p);
+                    boundsMax = glm::max(boundsMax, p);
+                }
+            }
+        }
         std::vector<bool> used(mesh.materials.size());
         for (const auto index : mesh.materialIndices)
         {

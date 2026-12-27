@@ -25,7 +25,9 @@ target_sources(SoftRender PRIVATE
     Src/Color/Color.cpp
     Src/Color/Srgb.cpp
     Src/Editor/AssetCatalog.cpp
+    Src/Editor/Picking.cpp
     Src/Editor/SceneEditor.cpp
+    Src/Editor/Viewport.cpp
     Src/Light/Ltc.cpp
     Src/Material/Material.cpp
     Src/Objects/Light.cpp

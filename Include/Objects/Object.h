@@ -3,6 +3,7 @@
 #include "Vertex/Vertex.h"
 #include <array>
 #include <cstdint>
+#include <glm/gtc/quaternion.hpp>
 #include <memory>
 #include <span>
 
@@ -26,13 +27,16 @@ public:
 
     void SetPosition(const glm::vec4& value) { position = value; }
     const glm::vec4& GetPosition() const { return position; }
-    void SetRotation(const glm::vec3& value) { rotation = value; }
-    const glm::vec3& GetRotation() const { return rotation; }
+    void SetOrientation(const glm::quat& value);
+    const glm::quat& GetOrientation() const { return orientation; }
+    void SetRotation(const glm::vec3& degrees);
+    const glm::vec3& GetRotation() const { return inspectorDegrees; }
     void SetScale(const glm::vec3& value);
     const glm::vec3& GetScale() const { return scale; }
 
 private:
     glm::vec4 position{0, 0, 0, 1};
-    glm::vec3 rotation{0}; // 欧拉角，单位为度。
+    glm::quat orientation{1, 0, 0, 0};
+    glm::vec3 inspectorDegrees{0}; // 保留面板输入的角度，避免拖过 90° 时数值跳回另一组等价角。
     glm::vec3 scale{1};
 };

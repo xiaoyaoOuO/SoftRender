@@ -9,16 +9,19 @@ struct LightData
     vec4 radiance;
     vec4 halfU;
     vec4 halfV;
+    float range, innerCos, outerCos, nearZ;
+    uint firstView, viewCount, size, padding;
 };
 
 layout(std430, binding = 5) readonly buffer Lights
 {
     uint hasAreaLights;
     float iblIntensity;
-    uvec2 lightPadding;
+    uint viewStride, lightPadding;
     LightData lights[];
 };
 
+#include "Shadow.glsl"
 #include "Environment.glsl"
 #include "Ltc.glsl"
 
@@ -49,19 +52,29 @@ vec3 directLighting(vec3 position, vec3 n, vec3 v, vec3 base, float roughness, f
         vec3 radiance = light.radiance.rgb;
         if (light.type != 0u)
         {
-            // 沿用已有 Point / Spot 逻辑，两者都按距离平方衰减。
             vec3 toLight = light.center.xyz - position;
             float d2 = dot(toLight, toLight);
-            l = toLight * inversesqrt(max(d2, 1e-8));
-            radiance /= max(d2, 1e-4);
+            float range2 = light.range * light.range;
+            if (!(d2 > 0.0 && d2 < range2))
+            {
+                continue;
+            }
+            l = toLight * inversesqrt(d2);
+            float t = d2 / range2;
+            float attenuation = max(1.0 - t*t, 0.0) / max(d2, 1e-4);
+            if (light.type == 2u)
+            {
+                attenuation *= smoothstep(light.outerCos, light.innerCos, dot(light.direction.xyz, -l));
+            }
+            radiance *= attenuation;
         }
         float nl = dot(n, l);
-        if (!(nl > 0.0))
+        if (!(nl > 0.0) || !any(greaterThan(radiance, vec3(0))))
         {
             continue;
         }
         uint delta = 0u;
-        float visibility = light.type == 0u ? shadowVisibility(i, position, n, nl, delta) : 1.0;
+        float visibility = light.viewCount == 0u ? 1.0 : shadowVisibility(light, position, n, nl, delta);
         float incident = nl * dot(radiance, vec3(0.2126, 0.7152, 0.0722));
         weight += incident;
         changed += incident * float(delta);

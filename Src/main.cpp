@@ -32,8 +32,8 @@ void PrintUsage(const std::string& executable)
         << "Options:\n"
         << "  --width <pixels>     Framebuffer width  (default: 1280)\n"
         << "  --height <pixels>    Framebuffer height (default: 720)\n"
-        << "  --scene <name>       character (default), iblgrid or ltc\n"
-        << "  --environment <dir>  Environment directory or off (ltc: off, others: assets/cubemap/GraceCathedral)\n"
+        << "  --scene <name>       character (default), iblgrid, ltc or lights\n"
+        << "  --environment <dir>  Environment directory or off (ltc/lights: off, others: assets/cubemap/GraceCathedral)\n"
         << "  --ibl <mode>         full (default), diffuse, specular, or off (sky only)\n"
         << "  --aa <mode>          taa (default), fxaa, or off\n"
         << "  --headless           Render offscreen without a window\n"
@@ -127,6 +127,10 @@ try
             {
                 settings.sceneKind = SceneKind::Character;
             }
+            else if (argument == "--scene" && value == "lights")
+            {
+                settings.sceneKind = SceneKind::Lights;
+            }
             else if (argument == "--scene" && value == "ltc")
             {
                 settings.sceneKind = SceneKind::Ltc;
@@ -207,7 +211,7 @@ try
         }
     }
 
-    if (!explicitEnvironment && settings.sceneKind == SceneKind::Ltc)
+    if (!explicitEnvironment && (settings.sceneKind == SceneKind::Ltc || settings.sceneKind == SceneKind::Lights))
     {
         settings.environmentDirectory = "off";
     }

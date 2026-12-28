@@ -1,6 +1,5 @@
 #include "Renderer/Vulkan/Graphics.h"
 #include "Renderer/Vulkan/Pipelines.h"
-#include "Common/Constants.h"
 #include "Shaders.h"
 
 #include <array>
@@ -11,7 +10,6 @@ namespace
 {
 constexpr VkFormat sceneFormats[] = {VK_FORMAT_D32_SFLOAT, VK_FORMAT_R32G32B32A32_SFLOAT, VK_FORMAT_R32G32_UINT};
 constexpr VkFormat shadowFormat = VK_FORMAT_D16_UNORM;
-constexpr VkExtent2D shadowSize{SHADOW_SIZE, SHADOW_SIZE};
 
 void CreatePass(VkDevice device, bool shadow, VkRenderPass& pass)
 {
@@ -199,7 +197,7 @@ void Graphics::Target::Create(VkDevice device, VkExtent2D size, std::span<const 
     extent = size;
 }
 
-void Graphics::Target::Begin(VkCommandBuffer cmd, VkRect2D region) const
+void Graphics::Target::Begin(VkCommandBuffer cmd, VkRect2D region, VkExtent2D viewportSize) const
 {
     VkClearValue clear[3]{};
     clear[0].depthStencil.depth = 1.0f;
@@ -212,8 +210,8 @@ void Graphics::Target::Begin(VkCommandBuffer cmd, VkRect2D region) const
     begin.pClearValues = clear;
     // 录制开始渲染通道的命令，绘制前按清除值重置当前区域的附件内容。
     vkCmdBeginRenderPass(cmd, &begin, VK_SUBPASS_CONTENTS_INLINE);
-    const VkViewport viewport{0, 0, float(extent.width), float(extent.height), 0, 1};
-    // 将视口设为整个渲染目标，让顶点投影到完整画面的像素坐标上。
+    const VkViewport viewport{0, 0, float(viewportSize.width), float(viewportSize.height), 0, 1};
+    // 阴影按本视图分辨率绘制，主相机分区仍沿用完整画面视口。
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     // 设置裁剪矩形，只允许当前区域内的像素通过，分块重绘时保留原来的投影。
     vkCmdSetScissor(cmd, 0, 1, &region);
@@ -250,10 +248,16 @@ Graphics::~Graphics()
     shadowDepth.Release(gpu.device);
 }
 
-void Graphics::Resize(VkExtent2D size, bool shadows)
+void Graphics::Resize(VkExtent2D size, uint32_t shadowSide)
 {
-    if (shadows && !shadow.framebuffer)
+    // 公用一张足够大的附件，小视图只清除、绘制和复制左上方的方形区域。
+    if (shadowSide > shadow.extent.width)
     {
+        // 上一帧结束后解除旧帧缓冲对小尺寸深度附件的引用。
+        vkDestroyFramebuffer(gpu.device, shadow.framebuffer, nullptr);
+        shadow.framebuffer = {};
+        shadowDepth.Release(gpu.device);
+        const VkExtent2D shadowSize{shadowSide, shadowSide};
         shadowDepth.Create(gpu, shadowSize, shadowFormat,
                            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
         shadow.Create(gpu.device, shadowSize, std::span(&shadowDepth.view, 1));
@@ -276,9 +280,10 @@ void Graphics::Resize(VkExtent2D size, bool shadows)
     scene.Create(gpu.device, size, views);
 }
 
-void Graphics::DrawShadow(VkCommandBuffer cmd, uint32_t vertices, VkBuffer depths, VkDeviceSize offset) const
+void Graphics::DrawShadow(VkCommandBuffer cmd, uint32_t vertices, VkBuffer depths, VkDeviceSize offset, uint32_t side) const
 {
-    shadow.Begin(cmd, {{0, 0}, shadowSize});
+    const VkExtent2D shadowSize{side, side};
+    shadow.Begin(cmd, {{0, 0}, shadowSize}, shadowSize);
     // 绑定阴影管线，让接下来的绘制从当前光源的视角计算深度。
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadowPipeline);
     // 录制绘制三角形的命令，让阴影图记录沿光照方向最先遇到的遮挡物深度。
@@ -296,7 +301,7 @@ void Graphics::DrawShadow(VkCommandBuffer cmd, uint32_t vertices, VkBuffer depth
 
 void Graphics::DrawScene(VkCommandBuffer cmd, uint32_t vertices, bool blend, VkRect2D region) const
 {
-    scene.Begin(cmd, region);
+    scene.Begin(cmd, region, scene.extent);
     // 绑定不透明管线，启用深度测试和深度写入，为透明物体提供遮挡信息。
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, opaquePipeline);
     // 以实例编号 0 绘制网格，让着色器筛出不透明和镂空材质，写入颜色、深度和表面信息。

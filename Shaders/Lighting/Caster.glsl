@@ -3,8 +3,8 @@
 #include "ShadowMap.glsl"
 
 layout(push_constant) uniform ShadowPass {
-    vec4 direction;
-    uint light, offset;
+    vec4 source;
+    uint view, offset;
 } pass;
 
 bool casts(Face face)

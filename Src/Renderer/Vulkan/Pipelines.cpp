@@ -176,7 +176,7 @@ void Pipelines::Bind(VkCommandBuffer cmd) const
 
 void Pipelines::SetShadow(VkCommandBuffer cmd, const ShadowPass& shadow) const
 {
-    // 通过推送常量传入光照方向、灯光编号和阴影图在缓冲区内的起点，供阴影拟合与绘制使用。
+    // 传入光源方向或位置、投影视图槽和 D16 纹素偏移。
     vkCmdPushConstants(cmd, layout, pushStages, 0, sizeof(shadow), &shadow);
 }
 

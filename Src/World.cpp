@@ -165,7 +165,7 @@ void World::SwitchScene(SceneKind kind)
 {
     sceneKind = kind;
     std::string details;
-    if (kind == SceneKind::Ltc)
+    if (kind == SceneKind::Ltc || kind == SceneKind::Lights)
     {
         if (environmentDirectory != "off")
         {
@@ -268,6 +268,17 @@ void World::BuildScene()
     sunLight.setColor(Color(255, 255, 255, 255));
     sunLight.setIntensity(WorldConfig::SUN_LIGHT_INTENSITY);
     lights.push_back(sunLight);
+    if (sceneKind == SceneKind::Lights)
+    {
+        lights.front().setIntensity(0.35f);
+        AddLight(LightType::Spot);
+        lights.back().setColor(Color(glm::vec3(1.f, 0.12f, 0.05f)));
+        AddLight(LightType::Point);
+        lights.back().setColor(Color(glm::vec3(0.06f, 0.28f, 1.f)));
+        AddLight(LightType::RectArea);
+        lights.back().SetPosition({0, 3, -1, 1});
+        lights.back().setIntensity(0.65f);
+    }
 }
 
 // IBL 展示场景：一颗颗同样的镜面球从左到右粗糙度由 0 递增到 1。
@@ -341,22 +352,46 @@ void World::BuildIblGridScene()
               << ", roughness 0.00 -> 1.00 (left -> right), camera depth " << viewDepth << std::endl;
 }
 
-void World::AddRectangle()
+void World::AddLight(LightType type)
 {
     Light light;
-    light.setType(LightType::RectArea);
-    light.SetPosition({0, 3, 4, 1});
-    light.SetRotation({145, 0, -9});
-    light.width = 7.f;
-    light.height = 2.4f;
-    light.setIntensity(1.15f);
+    light.setType(type);
+    if (type == LightType::RectArea)
+    {
+        light.SetPosition({0, 3, 4, 1});
+        light.SetRotation({145, 0, -9});
+        light.width = 7.f;
+        light.height = 2.4f;
+        light.setIntensity(1.15f);
+    }
+    else if (light.IsLocal())
+    {
+        // 用场景物体原点的最近正向深度定位观察目标，兼顾长焦球阵。
+        const auto basis = camera.GetViewToWorldRotation();
+        const auto eye = camera.GetPosition();
+        float depth = 0;
+        for (const auto& entry : objects)
+        {
+            const float z = glm::dot(eye - glm::vec3(entry.object->GetPosition()), basis[2]);
+            if (z > 0.1f && (depth == 0 || z < depth))
+            {
+                depth = z;
+            }
+        }
+        const bool spot = type == LightType::Spot;
+        const glm::vec3 target = eye - basis[2] * (depth > 0 ? depth : 5.f);
+        const auto offset = basis * (spot ? glm::vec3(-2, 2.8f, 2) : glm::vec3(2, 1, 1));
+        light.SetPosition(glm::vec4(target + offset, 1));
+        light.SetDirection(-offset);
+        light.setIntensity(spot ? 40.f : 14.f);
+    }
     lights.push_back(light);
     InvalidateTemporalHistory();
 }
 
 void World::UpdateLight(std::size_t index, const Light& light)
 {
-    if (index >= lights.size())
+    if (index >= lights.size() || !light.IsValid())
     {
         return;
     }
@@ -364,7 +399,10 @@ void World::UpdateLight(std::size_t index, const Light& light)
     if (old.getType() == light.getType() && old.GetPosition() == light.GetPosition() &&
         old.GetRotation() == light.GetRotation() && old.getDirection() == light.getDirection() &&
         old.width == light.width && old.height == light.height && old.twoSided == light.twoSided &&
-        old.enabled == light.enabled && old.getIntensity() == light.getIntensity() &&
+        old.range == light.range && old.shadowNear == light.shadowNear && old.shadows == light.shadows &&
+        old.innerDegrees == light.innerDegrees && old.outerDegrees == light.outerDegrees &&
+        old.shadowSize == light.shadowSize && old.enabled == light.enabled &&
+        old.getIntensity() == light.getIntensity() &&
         old.getColor().getLinearColor() == light.getColor().getLinearColor())
     {
         return;
@@ -388,7 +426,7 @@ void World::BuildLtcScene()
     const float aspect = camera.GetAspectRatio();
     const float depth = std::max(3.5f, 6.2f / aspect) / std::tan(glm::radians(12.f));
     camera = Camera({0, 0, depth}, glm::vec3(0), 24.f, aspect, 0.1f, 1000.f);
-    AddRectangle();
+    AddLight(LightType::RectArea);
     auto floor = std::make_shared<Plane>(Color(glm::vec3(0.42f)));
     floor->SetPosition({0, -2.22f, 0, 1});
     floor->SetScale({32, 1, 24});

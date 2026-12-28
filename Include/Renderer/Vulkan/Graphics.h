@@ -15,8 +15,8 @@ public:
     Graphics& operator=(const Graphics&) = delete;
 
     void Initialize(VkPipelineLayout layout);
-    void Resize(VkExtent2D size, bool shadows);
-    void DrawShadow(VkCommandBuffer cmd, uint32_t vertices, VkBuffer depths, VkDeviceSize offset) const;
+    void Resize(VkExtent2D size, uint32_t shadowSide);
+    void DrawShadow(VkCommandBuffer cmd, uint32_t vertices, VkBuffer depths, VkDeviceSize offset, uint32_t side) const;
     void DrawScene(VkCommandBuffer cmd, uint32_t vertices, bool blend, VkRect2D region) const;
 
     VkImageView RadianceDepth() const { return radiance.view; }
@@ -37,7 +37,7 @@ private:
         VkFramebuffer framebuffer{};
         VkExtent2D extent{};
         void Create(VkDevice device, VkExtent2D size, std::span<const VkImageView> views);
-        void Begin(VkCommandBuffer cmd, VkRect2D region) const;
+        void Begin(VkCommandBuffer cmd, VkRect2D region, VkExtent2D viewportSize) const;
     };
 
     Device& gpu;

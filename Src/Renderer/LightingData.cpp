@@ -1,6 +1,9 @@
 #include "Renderer/LightingData.h"
 
 #include "Color/Srgb.h"
+#include "Common/Constants.h"
+#include <cmath>
+#include <iostream>
 #include "Light/Ltc.h"
 #include "Material/Material.h"
 #include "Objects/Light.h"
@@ -149,33 +152,75 @@ struct LightData
     Word type, enabled, twoSided;
     float epsilon;
     glm::vec4 center, direction, radiance, halfU, halfV;
+    float range, innerCos, outerCos, nearZ;
+    Word firstView, viewCount, size, padding;
 };
-static_assert(sizeof(LightData) == 96 && offsetof(LightData, center) == 16);
+static_assert(sizeof(LightData) == 128 && offsetof(LightData, center) == 16 &&
+              offsetof(LightData, range) == 96 && offsetof(LightData, firstView) == 112);
+static_assert(sizeof(ShadowMapData) == 64 && offsetof(ShadowMapData, quantize) == 48 &&
+              offsetof(ShadowMapData, offset) == 56);
 
-void PackLights(Buffer& dst, std::span<const Light> lights, float iblIntensity)
+ShadowMapData MakeView(const Light& light, Word face, Word size, Word offset)
 {
-    dst.clear();
-    if (lights.size() > UINT32_MAX)
+    ShadowMapData map{};
+    map.offset = offset;
+    map.size = size;
+    if (!light.IsLocal())
     {
-        throw std::length_error("Too many lights");
+        return map; // 平行光由 Fit.comp 填写。
     }
+    // 与片元选面的轴序一致。绘制和采样共用这组基向量，包括竖直方向的备用上轴。
+    const bool point = light.getType() == LightType::Point;
+    glm::vec3 d = light.getDirection();
+    if (point)
+    {
+        d[face / 2] = face % 2 == 0 ? 1.f : -1.f;
+    }
+    const auto up = std::abs(d.y) > 0.99f ? glm::vec3(0,0,1) : glm::vec3(0,1,0);
+    const auto x = glm::normalize(glm::cross(up, d));
+    const float tangent = point ? 1.f : std::tan(glm::radians(light.outerDegrees));
+    map.xAxis = glm::vec4(x, 0);
+    map.yAxis = glm::vec4(glm::cross(d, x), 0);
+    map.direction = glm::vec4(d, tangent);
+    const float scale = light.range / (light.range - light.shadowNear);
+    map.quantize = {scale, -light.shadowNear * scale};
+    return map;
+}
+}
+
+bool LightingData::UpdateLights(std::span<const Light> lights, float iblIntensity,
+                                Word maxBufferBytes, Word maxSide)
+{
+    if (maxBufferBytes < 16 || lights.size() > (maxBufferBytes - 16ull) / sizeof(LightData))
+    {
+        throw std::length_error("Light table exceeds device limit");
+    }
+    auto& dst = pendingLights;
+    dst.clear();
+    views.clear();
+    shadowPixels = 0;
     const bool hasArea = std::any_of(lights.begin(), lights.end(), [](const Light& l) {
         return l.enabled && l.getType() == LightType::RectArea;
     });
     Append(dst, glm::uvec4(hasArea, std::bit_cast<Word>(iblIntensity), 0, 0));
-    for (const auto& light : lights)
+    for (Word index = 0; index < lights.size(); ++index)
     {
+        const auto& light = lights[index];
         LightData data{};
         data.type = static_cast<Word>(light.getType());
-        data.enabled = light.enabled;
+        data.enabled = light.enabled && light.IsValid();
         data.center = light.GetPosition();
         data.direction = glm::vec4(light.getDirection(), 0);
         data.radiance = glm::vec4(light.getColor().getLinearColor() * light.getIntensity(), 0);
+        data.range = light.range;
+        data.nearZ = light.shadowNear;
+        data.innerCos = std::cos(glm::radians(light.innerDegrees));
+        data.outerCos = std::cos(glm::radians(light.outerDegrees));
         if (light.getType() == LightType::RectArea)
         {
-            // 与编辑器轮廓共用矩形定义。灯序保持不变，阴影仍按原下标索引。
+            // 与编辑器轮廓共用矩形定义。
             const auto rect = Ltc::Prepare(light);
-            data.enabled = rect.active;
+            data.enabled = data.enabled && rect.active;
             data.radiance = glm::vec4(rect.radiance, 0);
             data.twoSided = rect.twoSided;
             data.epsilon = static_cast<float>(rect.epsilon);
@@ -183,15 +228,50 @@ void PackLights(Buffer& dst, std::span<const Light> lights, float iblIntensity)
             data.halfU = glm::vec4(rect.u, 0);
             data.halfV = glm::vec4(rect.w, 0);
         }
+        else if (data.enabled && light.shadows && glm::any(glm::greaterThan(glm::vec3(data.radiance), glm::vec3(0))))
+        {
+            const Word count = light.getType() == LightType::Point ? 6 : 1;
+            const Word size = light.IsLocal() ? light.shadowSize : SHADOW_SIZE;
+            // 先以整灯为单位预检，两帧的字节上限也保证了纹素编号可用 uint 表示。
+            const bool supported = (size == 512 || size == SHADOW_SIZE) && size <= maxSide;
+            if (supported && (shadowPixels + std::uint64_t(size) * size * count) * 4 <= maxBufferBytes &&
+                (views.size() + count) * 2ull * sizeof(ShadowMapData) <= maxBufferBytes)
+            {
+                data.firstView = static_cast<Word>(views.size());
+                data.viewCount = count;
+                data.size = size;
+                for (Word face = 0; face < count; ++face)
+                {
+                    views.push_back({MakeView(light, face, size, shadowPixels), index});
+                    shadowPixels += size * size;
+                }
+            }
+            else
+            {
+                // 同一盏灯持续超限时只报告一次，避免逐帧刷屏。
+                const auto end = dst.size() + sizeof(LightData) / sizeof(Word);
+                if (end > lightBuffer.size() ||
+                    std::memcmp(lightBuffer.data() + dst.size(), &data, sizeof(data)) != 0)
+                {
+                    std::cerr << "Light " << index << ": shadows disabled ("
+                              << (supported ? "storage buffer limit" : "unsupported shadow size") << ")\n";
+                }
+            }
+        }
         Append(dst, data);
     }
-}
+    dst[2] = static_cast<Word>(views.size());
+    if (lightBuffer == dst)
+    {
+        return false;
+    }
+    lightBuffer.swap(dst);
+    return true;
 }
 
-void LightingData::Build(std::span<const Material* const> materials, std::span<const Light> lights,
-                         const Environment* environment, float iblIntensity)
+void LightingData::Build(std::span<const Material* const> materials, const Environment* environment)
 {
-    auto& [materialBuffer, textures, environmentBuffer, lightBuffer] = buffers;
+    auto& [materialBuffer, textures, environmentBuffer] = buffers;
     std::vector<const Texture2D*> maps;
     std::vector<std::uint64_t> ids;
     maps.reserve(2 * materials.size());
@@ -246,5 +326,4 @@ void LightingData::Build(std::span<const Material* const> materials, std::span<c
         PackEnvironment(environmentBuffer, environment);
         environmentId = revision;
     }
-    PackLights(lightBuffer, lights, iblIntensity);
 }

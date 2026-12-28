@@ -2,7 +2,9 @@
 
 > 当前分支使用 Vulkan 硬件光栅化。请参考 [Windows 构建与运行说明](VULKAN.md)、[Android 工程说明](Platform/Android/README.md) 和 [验证记录](validation/Vulkan.md)。
 
-SoftRender 是一个交互式渲染器。主相机与平行光阴影使用 Vulkan 图形管线，由硬件完成三角形裁剪、光栅化、属性插值和深度测试。项目保留自研的材质与光照、逐像素透明合成、TAA 和 FXAA。
+SoftRender 是一个交互式渲染器。主相机、平行光阴影和局部光阴影使用 Vulkan 图形管线，由硬件完成三角形裁剪、光栅化、属性插值和深度测试。项目保留自研的材质与光照、逐像素透明合成、TAA 和 FXAA。
+
+在 Scene 选择 **Mixed Lights** 可查看平行光、聚光灯、点光源和 LTC 矩形灯同场效果。用 **+ Light** 添加灯，在 Inspector 调节射程、光锥和阴影。详见[局部光与阴影](VULKAN.md#局部光与阴影)。
 
 在视口中左键点选物体，按 **M** 拖放、按 **R** 旋转，右键拖动转动相机。更多操作见[视口操作](VULKAN.md#视口操作)。用浏览器打开[四元数旋转交互讲解](Doc/Quaternion.html)，可以对比绕世界轴与局部轴旋转的区别，并跟着鼠标拖动过程查看对应源码。
 

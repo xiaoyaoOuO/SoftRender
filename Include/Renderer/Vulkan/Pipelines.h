@@ -2,6 +2,7 @@
 
 #include "Renderer/Vulkan/Buffer.h"
 #include <array>
+#include <cstddef>
 #include <glm/glm.hpp>
 
 namespace Render
@@ -17,9 +18,11 @@ enum class Pass { Fit, Resolve, Taa, Fxaa, Count };
 
 struct ShadowPass
 {
-    glm::vec4 direction;
-    uint32_t light, offset;
+    glm::vec4 source; // 平行光为传播方向 (w=0)，透视视图为灯位 (w=1)
+    uint32_t view, offset; // 已加帧槽基址
 };
+
+static_assert(sizeof(ShadowPass) == 24 && offsetof(ShadowPass, view) == 16);
 
 class Pipelines
 {

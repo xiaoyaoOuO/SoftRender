@@ -17,8 +17,15 @@ public:
     float width = 4.f, height = 2.f;
     bool twoSided = false, enabled = true;
 
+    bool shadows = true;
+    float range = 10.f, shadowNear = 0.05f;
+    float innerDegrees = 20.f, outerDegrees = 30.f;
+    unsigned shadowSize = 512;
+
+    bool IsValid() const;
+    bool IsLocal() const { return type == LightType::Point || type == LightType::Spot; }
     LightType getType() const { return type; }
-    void setType(LightType newType) { type = newType; }
+    void setType(LightType newType);
 
     const Color& getColor() const { return color; }
     void setColor(const Color& newColor) { color = newColor; }

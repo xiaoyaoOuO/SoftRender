@@ -38,8 +38,9 @@ struct ScenePreset
     const char* label;
 };
 
-constexpr std::array<ScenePreset, 3> ScenePresets{{
+constexpr std::array<ScenePreset, 4> ScenePresets{{
     {SceneKind::Character, "Character"},
+    {SceneKind::Lights, "Mixed Lights"},
     {SceneKind::IblGrid, "IBL Grid"},
     {SceneKind::Ltc, "LTC Area Light"},
 }};
@@ -225,7 +226,54 @@ void DrawLightOutlines(const World& world, std::optional<std::size_t> selectedLi
     const auto& lights = world.GetLights();
     for (std::size_t i = 0; i < lights.size(); ++i)
     {
-        const auto r = Ltc::Prepare(lights[i]);
+        const Light& light = lights[i];
+        if (light.IsLocal() && selectedLight == i && light.enabled)
+        {
+            const glm::vec3 center(light.GetPosition());
+            constexpr ImU32 gold = IM_COL32(255, 217, 106, 200);
+            constexpr ImU32 cyan = IM_COL32(88, 240, 218, 180);
+            const auto lamp = vp * glm::vec4(center, 1);
+            if (lamp.w > 0)
+            {
+                draw->AddCircleFilled(project(lamp), 4.f, gold);
+            }
+            const auto ring = [&](glm::vec3 origin, glm::vec3 x, glm::vec3 y, ImU32 color, bool cone) {
+                auto previous = origin + x;
+                for (int j = 1; j <= 64; ++j)
+                {
+                    const float a = glm::radians(j * (360.f / 64));
+                    const auto point = origin + x * std::cos(a) + y * std::sin(a);
+                    line(previous, point, color, 1.5f);
+                    if (cone && j % 16 == 0)
+                    {
+                        line(center, point, color, 1.f);
+                    }
+                    previous = point;
+                }
+            };
+            if (light.getType() == LightType::Point)
+            {
+                const glm::mat3 axes(light.range);
+                for (int axis = 0; axis < 3; ++axis)
+                {
+                    ring(center, axes[axis], axes[(axis+1)%3], gold, false);
+                }
+            }
+            else
+            {
+                const auto d = light.getDirection();
+                const auto up = std::abs(d.y) > 0.99f ? glm::vec3(0,0,1) : glm::vec3(0,1,0);
+                const auto x = glm::normalize(glm::cross(up, d));
+                for (float angle : {light.innerDegrees, light.outerDegrees})
+                {
+                    const float radius = light.range * std::sin(glm::radians(angle));
+                    ring(center + d * (light.range * std::cos(glm::radians(angle))), x * radius,
+                         glm::cross(d, x) * radius, angle == light.innerDegrees ? cyan : gold, true);
+                }
+            }
+            continue;
+        }
+        const auto r = Ltc::Prepare(light);
         if (!r.active)
         {
             continue;
@@ -621,12 +669,25 @@ void SceneEditor::DrawObjects(World& world, float height)
     ImGui::SameLine();
     ImGui::TextDisabled("%zu", world.GetObjects().size() + world.GetLights().size());
     ImGui::SameLine();
-    if (ImGui::SmallButton("+ Rect Light"))
+    if (ImGui::SmallButton("+ Light"))
     {
-        world.AddRectangle();
-        SelectLight(world.GetLights().size() - 1);
-        revealSelection = true;
-        SetStatus("Rectangle light added.");
+        ImGui::OpenPopup("Add Light");
+    }
+    if (ImGui::BeginPopup("Add Light"))
+    {
+        const auto add = [&](const char* name, LightType type) {
+            if (ImGui::MenuItem(name))
+            {
+                world.AddLight(type);
+                SelectLight(world.GetLights().size() - 1);
+                revealSelection = true;
+                SetStatus(std::string(name) + " added.");
+            }
+        };
+        add("Spot Light", LightType::Spot);
+        add("Point Light", LightType::Point);
+        add("Rect Light", LightType::RectArea);
+        ImGui::EndPopup();
     }
     ImGui::Separator();
 
@@ -833,6 +894,14 @@ void SceneEditor::DrawLightInspector(World& world, std::size_t lightIndex)
     {
         ImGui::SameLine();
         changed |= ImGui::Checkbox("Two-sided", &light.twoSided);
+    }
+    else
+    {
+        ImGui::SameLine();
+        changed |= ImGui::Checkbox("Shadows", &light.shadows);
+    }
+    if (type != LightType::Directional)
+    {
         ImGui::Checkbox("Show light outlines", &showLights);
     }
 
@@ -852,6 +921,31 @@ void SceneEditor::DrawLightInspector(World& world, std::size_t lightIndex)
     {
         light.setIntensity(intensity);
         changed = true;
+    }
+
+    if (light.IsLocal())
+    {
+        Label("Range");
+        changed |= ImGui::DragFloat("##range", &light.range, 0.05f, light.shadowNear + 0.001f, FLT_MAX, "%.3f", clamp);
+        if (type == LightType::Spot)
+        {
+            Label("Inner half angle (deg)");
+            changed |= ImGui::DragFloat("##inner", &light.innerDegrees, 0.1f, 0, light.outerDegrees - 0.1f, "%.1f", clamp);
+            Label("Outer half angle (deg)");
+            changed |= ImGui::DragFloat("##outer", &light.outerDegrees, 0.1f, light.innerDegrees + 0.1f, 89.9f, "%.1f", clamp);
+        }
+        ImGui::BeginDisabled(!light.shadows);
+        Label("Shadow near");
+        changed |= ImGui::DragFloat("##near", &light.shadowNear, 0.005f, 0.001f, light.range - 0.001f, "%.3f", clamp);
+        ImGui::SetItemTooltip("Casters before the near plane are clipped. Direct lighting is unaffected.");
+        Label(type == LightType::Point ? "Shadow size per face" : "Shadow size");
+        int size = light.shadowSize == 512 ? 0 : 1;
+        if (ImGui::Combo("##size", &size, "512\0" "1024\0"))
+        {
+            light.shadowSize = size == 0 ? 512 : 1024;
+            changed = true;
+        }
+        ImGui::EndDisabled();
     }
 
     ImGui::SeparatorText("Transform");

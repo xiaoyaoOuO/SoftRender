@@ -1,6 +1,5 @@
 #include "Common/Frame.glsl"
 #include "Common/Material.glsl"
-#include "Lighting/Shadow.glsl"
 #include "Lighting/Shade.glsl"
 
 layout(location = 0) in vec3 position;

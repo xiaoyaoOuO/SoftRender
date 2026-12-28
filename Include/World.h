@@ -14,6 +14,7 @@ enum class SceneKind
     Character,
     IblGrid,
     Ltc,
+    Lights,
 };
 
 struct SceneObject
@@ -46,7 +47,7 @@ public:
     const std::vector<Light>& GetLights() const { return lights; }
     SceneKind GetSceneKind() const { return sceneKind; }
     void SwitchScene(SceneKind kind);
-    void AddRectangle();
+    void AddLight(LightType type);
     void UpdateLight(std::size_t index, const Light& light);
     void RemoveLight(std::size_t index);
     void AddModel(std::string name, std::shared_ptr<Model> model);

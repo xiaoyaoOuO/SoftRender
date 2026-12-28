@@ -14,7 +14,6 @@ using namespace Render;
 
 namespace
 {
-constexpr uint32_t ShadowPixels = SHADOW_SIZE * SHADOW_SIZE;
 constexpr VkDeviceSize LayerBytes = sizeof(uint32_t) * LAYER_WORDS;
 constexpr VkDeviceSize CounterOffset = 4 * sizeof(uint32_t);
 constexpr auto shaderStages = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
@@ -30,11 +29,6 @@ void Barrier(VkCommandBuffer cmd, VkPipelineStageFlags src, VkAccessFlags writes
     barrier.dstAccessMask = reads;
     // 插入内存屏障，让后续阶段能读到之前写入的数据，例如计算着色器刚算出的阴影投影参数。
     vkCmdPipelineBarrier(cmd, src, dst, 0, 1, &barrier, 0, nullptr, 0, nullptr);
-}
-
-bool Directional(const Light& light)
-{
-    return light.enabled && light.getType() == LightType::Directional;
 }
 }
 
@@ -83,7 +77,7 @@ struct VulkanRenderer::State
         vkCmdCopyBuffer(cmd,upload.handle,buffers[binding].handle,1,&copy);
     }
 
-    void SyncResources(VkCommandBuffer cmd, const FrameInput& frame)
+    void SyncResources(VkCommandBuffer cmd, const FrameInput& frame, bool lightsChanged)
     {
         // Begin 已等待上一帧，静态上传的暂存内存可以回收。小型帧缓冲单独复用。
         for (size_t i = Mesh; i < staging.size(); ++i)
@@ -100,7 +94,7 @@ struct VulkanRenderer::State
         }
         if (meshDirty || frame.resetHistory)
         {
-            lighting.Build(CollectMaterials(frame),frame.lights,frame.environment,frame.iblIntensity);
+            lighting.Build(CollectMaterials(frame), frame.environment);
             if (lighting.environmentChanged)
             {
                 data.header.refreshSky = 1;
@@ -121,6 +115,10 @@ struct VulkanRenderer::State
                 }
             }
         }
+        if (lightsChanged)
+        {
+            Upload(cmd, Lights, std::as_bytes(std::span(lighting.lightBuffer)));
+        }
     }
 
     void Prepare(VkCommandBuffer cmd, const FrameInput& frame)
@@ -133,12 +131,15 @@ struct VulkanRenderer::State
         {
             throw std::length_error("Invalid framebuffer size or Vulkan device limit exceeded");
         }
-        if (frame.lights.size() > limits.maxStorageBufferRange / 128)
+        const bool lightsChanged = lighting.UpdateLights(frame.lights, frame.iblIntensity,
+            limits.maxStorageBufferRange, std::min(maxWidth, maxHeight));
+        if (lightsChanged)
         {
-            throw std::length_error("Too many lights for shadow table");
+            // 即使灯数相同，换序、换类型或重新分配视图也不能继续使用旧的深度。
+            data.valid = false;
         }
         data.Update(frame);
-        SyncResources(cmd, frame);
+        SyncResources(cmd, frame, lightsChanged);
         auto& h = data.header;
         h.hasBlend = lighting.hasBlend && h.faceCount != 0;
         Upload(cmd, Frame, std::as_bytes(std::span(&h, 1)), std::as_bytes(std::span(data.instances)));
@@ -161,11 +162,24 @@ struct VulkanRenderer::State
             vkCmdFillBuffer(cmd, buffers[Coverage].handle, 8, 8, 0);
         }
 
-        // 当前和上一帧的 D16 阴影按启用的平行光连续存储。
-        const auto maps = std::count_if(frame.lights.begin(), frame.lights.end(), Directional);
-        Resize(ShadowMaps, 128ull * h.lightCount);
-        Resize(Depths, 2ull * maps * ShadowPixels * sizeof(uint16_t));
-        graphics.Resize({h.width, h.height}, maps != 0);
+        const auto stride = lighting.views.size();
+        Resize(ShadowMaps, 2ull * stride * sizeof(ShadowMapData));
+        Resize(Depths, 2ull * lighting.shadowPixels * sizeof(uint16_t));
+        uint32_t maxSide = 0;
+        for (size_t i = 0; i < stride; ++i)
+        {
+            const auto& view = lighting.views[i];
+            maxSide = std::max(maxSide, view.map.size);
+            if (frame.lights[view.light].IsLocal())
+            {
+                auto map = view.map;
+                map.offset += h.shadowSlot * lighting.shadowPixels;
+                const auto start = (h.shadowSlot * stride + i) * sizeof(map);
+                // 仅写本帧的透视投影，保留上一帧及待拟合的平行光槽位。
+                vkCmdUpdateBuffer(cmd, buffers[ShadowMaps].handle, start, sizeof(map), &map);
+            }
+        }
+        graphics.Resize({h.width, h.height}, maxSide);
         pipelines.Update(buffers, h.shadowSlot != 0, graphics.RadianceDepth(), graphics.SurfaceChange());
         pipelines.Bind(cmd);
         Barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
@@ -175,20 +189,22 @@ struct VulkanRenderer::State
     void DrawShadows(VkCommandBuffer cmd, const FrameInput& frame)
     {
         const auto& h = data.header;
-        uint32_t offset = static_cast<uint32_t>(h.shadowSlot * buffers[Depths].size / (2 * sizeof(uint16_t)));
-        for (uint32_t i = 0; i < h.lightCount; ++i)
+        const auto stride = static_cast<uint32_t>(lighting.views.size());
+        for (uint32_t i = 0; i < stride; ++i)
         {
-            const auto& light = frame.lights[i];
-            if (!Directional(light))
+            const auto& view = lighting.views[i];
+            const auto& light = frame.lights[view.light];
+            const auto offset = h.shadowSlot * lighting.shadowPixels + view.map.offset;
+            const auto source = light.IsLocal() ? glm::vec4(glm::vec3(light.GetPosition()), 1) :
+                                                  glm::vec4(light.getDirection(), 0);
+            pipelines.SetShadow(cmd, {source, h.shadowSlot * stride + i, offset});
+            if (!light.IsLocal())
             {
-                continue;
+                pipelines.Dispatch(cmd, Pass::Fit, 1);
+                Barrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                        VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
             }
-            pipelines.SetShadow(cmd, {glm::vec4(light.getDirection(), 0), i, offset});
-            pipelines.Dispatch(cmd, Pass::Fit, 1);
-            Barrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
-                    VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
-            graphics.DrawShadow(cmd, 3 * h.faceCount, buffers[Depths].handle, offset * sizeof(uint16_t));
-            offset += ShadowPixels;
+            graphics.DrawShadow(cmd, 3 * h.faceCount, buffers[Depths].handle, offset * sizeof(uint16_t), view.map.size);
         }
     }
 

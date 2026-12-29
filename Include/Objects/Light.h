@@ -22,6 +22,11 @@ public:
     float innerDegrees = 20.f, outerDegrees = 30.f;
     unsigned shadowSize = 512;
 
+    // 平行光的正交阴影盒。深度为相对中心沿光线传播方向的有符号距离。
+    glm::vec3 shadowCenter{0.f};
+    float shadowHalfSize = 8.f, shadowMinZ = -8.f, shadowMaxZ = 8.f;
+    glm::mat3 ShadowBasis() const;
+
     bool IsValid() const;
     bool IsLocal() const { return type == LightType::Point || type == LightType::Spot; }
     LightType getType() const { return type; }

@@ -32,9 +32,10 @@ void PrintUsage(const std::string& executable)
         << "Options:\n"
         << "  --width <pixels>     Framebuffer width  (default: 1280)\n"
         << "  --height <pixels>    Framebuffer height (default: 720)\n"
-        << "  --scene <name>       character (default), iblgrid, ltc or lights\n"
+        << "  --scene <name>       character (default), cathedral, iblgrid, ltc or lights\n"
         << "  --environment <dir>  Environment directory or off (ltc/lights: off, others: assets/cubemap/GraceCathedral)\n"
         << "  --ibl <mode>         full (default), diffuse, specular, or off (sky only)\n"
+        << "  --gi <mode>          off (default), on, or indirect (show only the diffuse bounce)\n"
         << "  --aa <mode>          taa (default), fxaa, or off\n"
         << "  --headless           Render offscreen without a window\n"
         << "  --snapshot <file>    Save the first frame as a binary PPM and exit\n"
@@ -110,7 +111,8 @@ try
                 return 1;
             }
         }
-        else if (argument == "--scene" || argument == "--environment" || argument == "--ibl" || argument == "--aa")
+        else if (argument == "--scene" || argument == "--environment" || argument == "--ibl" ||
+                 argument == "--gi" || argument == "--aa")
         {
             if (i + 1 >= argc || std::string_view(argv[i + 1]).starts_with('-'))
             {
@@ -126,6 +128,10 @@ try
             else if (argument == "--scene" && value == "character")
             {
                 settings.sceneKind = SceneKind::Character;
+            }
+            else if (argument == "--scene" && value == "cathedral")
+            {
+                settings.sceneKind = SceneKind::Cathedral;
             }
             else if (argument == "--scene" && value == "lights")
             {
@@ -154,6 +160,18 @@ try
             else if (argument == "--ibl" && value == "off")
             {
                 settings.iblMode = IblMode::Off;
+            }
+            else if (argument == "--gi" && value == "off")
+            {
+                settings.gi = GiMode::Off;
+            }
+            else if (argument == "--gi" && value == "on")
+            {
+                settings.gi = GiMode::On;
+            }
+            else if (argument == "--gi" && value == "indirect")
+            {
+                settings.gi = GiMode::Indirect;
             }
             else if (argument == "--aa" && value == "taa")
             {

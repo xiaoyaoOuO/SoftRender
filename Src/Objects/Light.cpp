@@ -28,6 +28,18 @@ glm::vec3 Light::getDirection() const
     return glm::vec3(0);
 }
 
+glm::mat3 Light::ShadowBasis() const
+{
+    const auto d = getDirection();
+    if (d == glm::vec3(0))
+    {
+        return glm::mat3(1.f);
+    }
+    const auto up = std::abs(d.y) > 0.99f ? glm::vec3(0, 0, 1) : glm::vec3(0, 1, 0);
+    const auto x = glm::normalize(glm::cross(up, d));
+    return {x, glm::cross(d, x), d};
+}
+
 bool Light::IsValid() const
 {
     const auto rgb = color.getLinearColor() * intensity;
@@ -45,6 +57,13 @@ bool Light::IsValid() const
     if (IsLocal() && !(shadowNear > 0 && shadowNear < range && std::isfinite(range)))
     {
         return false;
+    }
+    if (type == LightType::Directional)
+    {
+        return std::isfinite(shadowCenter.x) && std::isfinite(shadowCenter.y) &&
+            std::isfinite(shadowCenter.z) && std::isfinite(shadowHalfSize) && shadowHalfSize >= 0.01f &&
+            std::isfinite(shadowMaxZ - shadowMinZ) && shadowMaxZ >= shadowMinZ + 0.01f &&
+            shadowMaxZ > shadowMinZ;
     }
     // 余弦在 float 下也必须可区分，避免 smoothstep 的两个边界重合。
     return type != LightType::Spot ||

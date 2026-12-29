@@ -1,26 +1,4 @@
-struct LightData
-{
-    uint type;
-    uint enabled;
-    uint twoSided;
-    float epsilon;
-    vec4 center;
-    vec4 direction;
-    vec4 radiance;
-    vec4 halfU;
-    vec4 halfV;
-    float range, innerCos, outerCos, nearZ;
-    uint firstView, viewCount, size, padding;
-};
-
-layout(std430, binding = 5) readonly buffer Lights
-{
-    uint hasAreaLights;
-    float iblIntensity;
-    uint viewStride, lightPadding;
-    LightData lights[];
-};
-
+#include "Lights.glsl"
 #include "Shadow.glsl"
 #include "Environment.glsl"
 #include "Ltc.glsl"
@@ -95,17 +73,23 @@ vec3 directLighting(vec3 position, vec3 n, vec3 v, vec3 base, float roughness, f
     return total;
 }
 
-// 所有透明模式使用同一着色路径。线性颜色保留高亮，待整像素合成完毕再编码。
+// 所有透明模式共用直接光与 IBL。仅实体路径会继续计算反弹。
 vec3 shade(uint matId, vec3 position, vec3 normal, vec3 color, vec2 uv, vec2 dx, vec2 dy,
-           out uint shadowChange)
+           out uint shadowChange, out vec3 diffuse, out vec3 n)
 {
     MaterialData m = materials[matId];
     vec3 texel = sampleMap(m.diffuseMap, uv, dx, dy).rgb;
-    vec3 base = clamp(matId == 0u ? color : m.diffuseRoughness.rgb * texel, 0.0, 1.0);
+    vec3 base = baseColor(matId, color, texel);
     vec3 ka = matId == 0u ? vec3(0) : m.ambientMetallic.rgb * texel;
     vec3 emissive = m.emissiveOpacity.rgb * texel;
     float roughness = m.diffuseRoughness.a, metallic = m.ambientMetallic.a;
-    vec3 n = dot(normal, normal) > 0.0 ? normalize(normal) : vec3(0);
+    n = dot(normal, normal) > 0.0 ? normalize(normal) : vec3(0);
+    diffuse = base * (1.0 - metallic);
+    if (indirectOnly != 0u)
+    {
+        shadowChange = 0u;
+        return vec3(0);
+    }
     vec3 eye = cameraPosition.xyz - position;
     vec3 v = dot(eye, eye) > 0.0 ? normalize(eye) : vec3(0);
 

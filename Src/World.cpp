@@ -73,6 +73,7 @@ void World::Initialize(const WorldSettings& settings, float aspectRatio)
     sceneKind = settings.sceneKind;
     iblMode = settings.iblMode;
     antiAliasing = settings.antiAliasing;
+    gi = settings.gi;
     camera = Camera();
     camera.SetAspectRatio(aspectRatio);
     environment.reset();
@@ -100,6 +101,7 @@ FrameInput World::BuildFrameInput(std::uint32_t width, std::uint32_t height) con
     frame.environment = environment.get();
     frame.iblIntensity = lightConfig.IblIntensity;
     frame.aa = antiAliasing;
+    frame.gi = gi;
     frame.resetHistory = resetHistory;
     frame.meshChanged = meshChanged;
     frame.instances.reserve(objects.size());
@@ -193,6 +195,15 @@ void World::SetAntiAliasingMode(AntiAliasingMode mode)
     }
 }
 
+void World::SetGiMode(GiMode mode)
+{
+    if (gi != mode)
+    {
+        gi = mode;
+        InvalidateTemporalHistory();
+    }
+}
+
 void World::AddModel(std::string name, std::shared_ptr<Model> model)
 {
     // 用包围盒把不同单位的 OBJ 摆进当前相机画面，再由用户调整变换。
@@ -220,7 +231,13 @@ void World::BuildScene()
     InvalidateMeshes();
     objects.clear();
     lights.clear();
+    lightConfig = {};
 
+    if (sceneKind == SceneKind::Cathedral)
+    {
+        BuildCathedralScene();
+        return;
+    }
     if (sceneKind == SceneKind::Ltc)
     {
         BuildLtcScene();
@@ -262,12 +279,7 @@ void World::BuildScene()
     plane->SetScale(WorldConfig::PLANE_SCALE);
     objects.push_back({"Ground", std::move(plane)});
 
-    Light sunLight;
-    sunLight.setType(LightType::Directional);
-    sunLight.SetDirection(WorldConfig::SUN_LIGHT_DIRECTION);
-    sunLight.setColor(Color(255, 255, 255, 255));
-    sunLight.setIntensity(WorldConfig::SUN_LIGHT_INTENSITY);
-    lights.push_back(sunLight);
+    AddLight(LightType::Directional);
     if (sceneKind == SceneKind::Lights)
     {
         lights.front().setIntensity(0.35f);
@@ -279,6 +291,46 @@ void World::BuildScene()
         lights.back().SetPosition({0, 3, -1, 1});
         lights.back().setIntensity(0.65f);
     }
+}
+
+void World::BuildCathedralScene()
+{
+    auto model = std::make_shared<Model>();
+    std::string error;
+    if (!model->Load(WorldConfig::CATHEDRAL_MODEL_PATH, &error))
+    {
+        std::cerr << "World: failed to load Cathedral '" << WorldConfig::CATHEDRAL_MODEL_PATH << "': " << error << '\n';
+        return;
+    }
+
+    // 仅在预设中让彩窗透光。Blend 不写入直接阴影和 RSM，石窗棂仍会投影。
+    for (const auto& material : model->GetMesh().materials)
+    {
+        if (material->GetName() == "Sapphire" || material->GetName() == "Rosace")
+        {
+            material->SetAlphaMode(AlphaMode::Blend);
+            material->SetOpacity(0.90f);
+        }
+    }
+
+    // 中轴沿 -Z。按同一比例设置模型、相机和固定阴影盒，保留柱脚附近的反弹光细节。
+    constexpr float scale = 0.25f;
+    model->SetScale(glm::vec3(scale));
+    objects.push_back({"Cathedral", model});
+    camera = Camera(scale * glm::vec3(-2, 1.95f, -14), {12, -10, 0}, 62.f, camera.GetAspectRatio(), 0.025f, 100.f);
+    // 压低环境光，使右侧背光的拱顶和柱身能看出一次漫反射的贡献。
+    lightConfig.IblIntensity = 0.15f;
+
+    AddLight(LightType::Directional);
+    Light& sun = lights.front();
+    sun.SetDirection({-1.f, -1.56f, 0.26f});
+    sun.setIntensity(7.8f);
+    sun.shadowCenter = scale * glm::vec3(0, 30, -44);
+    sun.shadowHalfSize = scale * 72.f;
+    sun.shadowMinZ = -scale * 64.f;
+    sun.shadowMaxZ = scale * 64.f;
+    sun.shadowSize = 2048;
+    LogMaterialSummary(model->GetMesh(), "Cathedral");
 }
 
 // IBL 展示场景：一颗颗同样的镜面球从左到右粗糙度由 0 递增到 1。
@@ -356,7 +408,18 @@ void World::AddLight(LightType type)
 {
     Light light;
     light.setType(type);
-    if (type == LightType::RectArea)
+    if (type == LightType::Directional)
+    {
+        light.SetDirection(WorldConfig::SUN_LIGHT_DIRECTION);
+        light.setColor(Color(255, 255, 255, 255));
+        light.setIntensity(WorldConfig::SUN_LIGHT_INTENSITY);
+        light.shadowCenter = {0, 0, -5.2f};
+        light.shadowHalfSize = 2.1f;
+        light.shadowMinZ = -4.f;
+        light.shadowMaxZ = 4.f;
+        light.shadowSize = 1024;
+    }
+    else if (type == LightType::RectArea)
     {
         light.SetPosition({0, 3, 4, 1});
         light.SetRotation({145, 0, -9});
@@ -401,6 +464,8 @@ void World::UpdateLight(std::size_t index, const Light& light)
         old.width == light.width && old.height == light.height && old.twoSided == light.twoSided &&
         old.range == light.range && old.shadowNear == light.shadowNear && old.shadows == light.shadows &&
         old.innerDegrees == light.innerDegrees && old.outerDegrees == light.outerDegrees &&
+        old.shadowCenter == light.shadowCenter && old.shadowHalfSize == light.shadowHalfSize &&
+        old.shadowMinZ == light.shadowMinZ && old.shadowMaxZ == light.shadowMaxZ &&
         old.shadowSize == light.shadowSize && old.enabled == light.enabled &&
         old.getIntensity() == light.getIntensity() &&
         old.getColor().getLinearColor() == light.getColor().getLinearColor())

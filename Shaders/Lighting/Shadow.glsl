@@ -16,36 +16,40 @@ float directionalVisibility(ShadowMap m, vec3 p, vec3 normal, float nDotL)
     {
         return 1.0;
     }
+    // 先判断真实接收点。盒外仍受平行光照明，不能把远平面外的点钳制到阴影中。
     vec2 rough = projectShadow(m,p);
-    if (any(lessThan(rough,vec2(-13))) || any(greaterThanEqual(rough,vec2(SHADOW_SIZE+13))))
+    float rawDepth = dot(m.direction.xyz,p)*m.quantize.x+m.quantize.y;
+    if (rawDepth < 0.0 || rawDepth > 65535.0 ||
+        any(lessThan(rough,vec2(0))) || any(greaterThanEqual(rough,vec2(m.size))))
     {
         return 1.0;
     }
     float slope = sqrt(max(0.0,1.0-nDotL*nDotL)) / max(nDotL,0.05);
     p += normal * (min(1.0+1.5*slope,8.0)*texel);
-    vec2 xy = projectShadow(m,p);
-    if (any(lessThan(xy,vec2(5))) || any(greaterThanEqual(xy,vec2(SHADOW_SIZE-5))))
+    // 对齐纹素中心，确保 floor(xy) 两侧的 [-1, 2] 采样都在图内。
+    vec2 xy = projectShadow(m,p) - 0.5;
+    if (any(lessThan(xy,vec2(1.0))) || any(greaterThanEqual(xy,vec2(float(m.size)-2.0))))
     {
         return 1.0;
     }
     float z = dot(m.direction.xyz,p)-0.6*texel;
     uint depth = uint(clamp(z*m.quantize.x+m.quantize.y+0.5,0.0,65535.0));
-    uvec2 center = uvec2(xy);
-    uint stored = depthAt(m,center);
-    if (stored != 65535 && abs(int(depth)-int(stored)) <= int(20.0*texel*m.quantize.x+0.5))
-    {
-        return float(depth <= stored);
-    }
 
-    uint rotation = ((center.x*73856093u) ^ (center.y*19349663u)) & 15u;
-    float angle = float(rotation)*(6.28318530718/16.0);
-    float lit = 0;
-    for (int i = 0; i < 8; ++i) {
-        float phi = angle + float(i)*2.39996322973;
-        vec2 tap = xy + 5.0*sqrt((i+0.5)/8.0)*vec2(cos(phi),sin(phi));
-        lit += float(depth <= depthAt(m,uvec2(tap)));
+    // 4×4 帐篷核 PCF。每轴权重随纹素内位置连续变化，单轴权重之和恒为 4。
+    uvec2 first = uvec2(xy) - 1u;
+    const vec4 offsets = vec4(-1.0, 0.0, 1.0, 2.0);
+    vec4 wx = 2.0 - abs(offsets - fract(xy.x));
+    vec4 wy = 2.0 - abs(offsets - fract(xy.y));
+    float lit = 0.0;
+    for (int y = 0; y < 4; ++y)
+    {
+        for (int x = 0; x < 4; ++x)
+        {
+            uint stored = depthAt(m, first + uvec2(x,y));
+            lit += wx[x] * wy[y] * float(depth <= stored);
+        }
     }
-    return lit*0.125;
+    return lit / 16.0;
 }
 
 // +X、-X、+Y、-Y、+Z、-Z。等距时优先 X，再 Y。

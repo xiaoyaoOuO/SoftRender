@@ -9,7 +9,8 @@ file(MAKE_DIRECTORY "${shader_dir}")
 target_include_directories(SoftRender PRIVATE "${shader_dir}")
 set(shader_header "#pragma once\n#include <cstdint>\nnamespace Shader {\n")
 foreach(pass IN ITEMS Raster/Scene.vert Raster/Opaque.frag Raster/Blend.frag
-                      Lighting/Fit.comp Lighting/Shadow.vert Lighting/Mask.frag
+                      Lighting/Shadow.vert Lighting/Mask.frag
+                      Lighting/Rsm.vert Lighting/Flux.frag
                       Lighting/Resolve.comp AA/Taa.comp AA/Fxaa.comp)
     get_filename_component(name "${pass}" NAME_WE)
     set(source "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/${pass}")

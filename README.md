@@ -6,6 +6,12 @@ SoftRender 是一个交互式渲染器。主相机、平行光阴影和局部光
 
 在 Scene 选择 **Mixed Lights** 可查看平行光、聚光灯、点光源和 LTC 矩形灯同场效果。用 **+ Light** 添加灯，在 Inspector 调节射程、光锥和阴影。详见[局部光与阴影](VULKAN.md#局部光与阴影)。
 
+平行光使用固定范围的 Shadow Map。选中 **Directional Light**，在 **Fixed shadow bounds** 勾选 **Show shadow bounds** 查看范围。移动、增删模型不会改变范围，框外仍受平行光照明。
+
+在 **Inspector → GI** 选择 **On**，查看主平行光通过地面给角色补光的效果。选择 **Indirect only** 可单独查看这次漫反射。默认关闭，详见 [RSM 全局光照](VULKAN.md#rsm-全局光照)。
+
+在 **Scene → Preset → Cathedral** 打开教堂。保持初始机位，来回切换 **GI → Off / On**，观察右侧彩窗上方的拱顶、背光的石柱和中间过道。
+
 在视口中左键点选物体，按 **M** 拖放、按 **R** 旋转，右键拖动转动相机。更多操作见[视口操作](VULKAN.md#视口操作)。用浏览器打开[四元数旋转交互讲解](Doc/Quaternion.html)，可以对比绕世界轴与局部轴旋转的区别，并跟着鼠标拖动过程查看对应源码。
 
 ## 设计目标与预期成果
@@ -75,7 +81,7 @@ cmake --build --preset mingw64-release --target run
 
 ### 场景编辑器
 
-- 左侧 **Scene** 可切换 Character、IBL Grid、LTC Area Light 三组预设。从列表选择物体或光源，在右侧编辑。使用 **Unload Object** 卸载物体，使用 **+ Rect Light** 或 **Remove Light** 添加矩形灯或移除所选灯光。
+- 左侧 **Scene** 可切换 Character、Cathedral、Mixed Lights、IBL Grid、LTC Area Light 五组预设。从列表选择物体或光源，在右侧编辑。使用 **Unload Object** 卸载物体，使用 **+ Light** 或 **Remove Light** 添加或移除灯光。
 - 左侧 **Assets** 递归识别 `assets/` 里的 OBJ 和具备六张天空盒 JPEG 的目录。`Refresh` 重新扫描，**Load Object** 在后台读取所选 OBJ，并将新实例放到当前相机前方。**Skybox** 同时切换画面背景及其 IBL 数据，**Off** 关闭两者。
 - 右侧 **Inspector** 可调位置、欧拉角、缩放和物体实际引用的各组材质。选中矩形灯后可调宽高、朝向、颜色与强度。**Anti-aliasing** 可切换 TAA、FXAA 或 Off。
 - 右侧 **Render Threads** 显示实际线程数和当前模式。勾选 **Auto**，或取消勾选并输入正整数，再点 **Apply Threads**。设置从下一批渲染任务起生效，仅作用于本次运行。切换失败时会显示错误和实际生效值。

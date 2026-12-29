@@ -6,11 +6,7 @@ struct ShadowMap {
     uint offset, size;
 };
 
-#ifdef WRITE_SHADOW_MAP
-layout(std430, binding = 8) buffer ShadowMaps { ShadowMap maps[]; };
-#else
 layout(std430, binding = 8) readonly buffer ShadowMaps { ShadowMap maps[]; };
-#endif
 
 vec2 projectShadow(ShadowMap m, vec3 position)
 {

@@ -69,11 +69,13 @@ std::vector<Face> PackMesh(const FrameInput& frame)
     return faces;
 }
 
-void FrameData::Update(const FrameInput& frame)
+void FrameData::Update(const FrameInput& frame, std::uint32_t giLight)
 {
     const bool taa = frame.aa == AntiAliasingMode::Taa;
+    const bool indirectOnly = frame.gi == GiMode::Indirect;
     const bool resized = header.width != frame.width || header.height != frame.height;
     const bool reuse = valid && taa && !frame.resetHistory && !frame.meshChanged && !resized &&
+        header.giLight == giLight && header.indirectOnly == indirectOnly &&
         instances.size() == frame.instances.size() && frame.lights.size() == header.lightCount;
     if (!reuse)
     {
@@ -84,6 +86,8 @@ void FrameData::Update(const FrameInput& frame)
     header.width = frame.width;
     header.height = frame.height;
     header.lightCount = static_cast<uint32_t>(frame.lights.size());
+    header.giLight = giLight;
+    header.indirectOnly = indirectOnly;
     header.cameraPosition = glm::vec4(frame.cameraPosition, 1);
     header.useFxaa = frame.aa == AntiAliasingMode::Fxaa;
     header.previousProjectionDepth = projectionDepth;
@@ -103,12 +107,14 @@ void FrameData::Update(const FrameInput& frame)
     }
     header.viewProjection = projection * frame.view;
     const auto inverseVP = glm::inverse(header.viewProjection);
+    instancesChanged = instances.size() != frame.instances.size();
     instances.resize(frame.instances.size());
     for (size_t i = 0; i < instances.size(); ++i)
     {
         const auto& src = frame.instances[i];
         const auto inverseModel = glm::inverse(src.model);
         auto& dst = instances[i];
+        instancesChanged = instancesChanged || src.model != dst.model || src.castsShadow != dst.options.x;
         auto transform = previousVP;
         if (reuse && src.model != dst.model)
         {

@@ -1,25 +1,30 @@
 #include "Renderer/Vulkan/Graphics.h"
 #include "Renderer/Vulkan/Pipelines.h"
+#include "Common/Constants.h"
 #include "Shaders.h"
 
+#include <algorithm>
 #include <array>
 
 namespace Render
 {
 namespace
 {
-constexpr VkFormat sceneFormats[] = {VK_FORMAT_D32_SFLOAT, VK_FORMAT_R32G32B32A32_SFLOAT, VK_FORMAT_R32G32_UINT};
-constexpr VkFormat shadowFormat = VK_FORMAT_D16_UNORM;
+constexpr VkFormat sceneFormats[] = {VK_FORMAT_D32_SFLOAT, VK_FORMAT_R32G32B32A32_SFLOAT, VK_FORMAT_R32G32B32A32_UINT};
+constexpr VkFormat shadowFormats[] = {VK_FORMAT_D16_UNORM};
+constexpr VkFormat rsmFormats[] = {VK_FORMAT_D16_UNORM, VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R16G16B16A16_SFLOAT};
+constexpr VkExtent2D rsmSize{RSM_SIZE, RSM_SIZE};
 
-void CreatePass(VkDevice device, bool shadow, VkRenderPass& pass)
+void CreatePass(VkDevice device, std::span<const VkFormat> formats, VkPipelineStageFlags reader, VkRenderPass& pass)
 {
-    // 0 为深度，主相机额外输出线性颜色和 TAA 所需的表面信息。
+    // 0 为深度，主相机和 RSM 各有两个供后续着色器采样的颜色附件。
     std::array<VkAttachmentDescription,3> attachments{};
-    const uint32_t count = shadow ? 1 : 3;
+    const uint32_t count = static_cast<uint32_t>(formats.size());
+    const bool shadow = count == 1;
     for (uint32_t i = 0; i < count; ++i)
     {
         auto& target = attachments[i];
-        target.format = shadow ? shadowFormat : sceneFormats[i];
+        target.format = formats[i];
         target.samples = VK_SAMPLE_COUNT_1_BIT;
         target.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
         target.storeOp = shadow || i ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
@@ -39,11 +44,11 @@ void CreatePass(VkDevice device, bool shadow, VkRenderPass& pass)
     subpass.colorAttachmentCount = count - 1;
     subpass.pColorAttachments = colors;
 
-    // 多盏灯重用同一张深度附件。主相机在透明片元超出容量时也会重用附件。
+    // 阴影深度供复制，主相机颜色供计算合成，RSM 颜色供主相机片元读取。
+    // 外部依赖也覆盖多盏灯和透明分区重绘时的附件复用。
     constexpr auto stages = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
                             VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     constexpr auto writes = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-    const VkPipelineStageFlags reader = shadow ? VK_PIPELINE_STAGE_TRANSFER_BIT : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
     const VkAccessFlags read = shadow ? VK_ACCESS_TRANSFER_READ_BIT : VK_ACCESS_SHADER_READ_BIT;
     const VkSubpassDependency dependencies[] = {
         {VK_SUBPASS_EXTERNAL, 0, reader | stages, stages, read | writes,
@@ -62,20 +67,23 @@ void CreatePass(VkDevice device, bool shadow, VkRenderPass& pass)
     CheckVulkan(vkCreateRenderPass(device, &info, nullptr, &pass), "Create scene render pass");
 }
 
-enum class Draw { Opaque, Blend, Shadow };
+enum class Draw { Opaque, Blend, Shadow, Rsm };
 
 void CreatePipeline(VkDevice device, VkPipelineLayout layout, VkRenderPass pass, Draw draw, VkPipeline& pipeline)
 {
     const bool shadow = draw == Draw::Shadow;
     const bool blend = draw == Draw::Blend;
-    const auto vertex = shadow ? std::span<const uint32_t>(Shader::Shadow) : std::span<const uint32_t>(Shader::Scene);
+    const bool rsm = draw == Draw::Rsm;
+    const auto vertex = shadow ? std::span<const uint32_t>(Shader::Shadow) :
+        rsm ? std::span<const uint32_t>(Shader::Rsm) : std::span<const uint32_t>(Shader::Scene);
     const auto fragment = shadow ? std::span<const uint32_t>(Shader::Mask) :
+        rsm ? std::span<const uint32_t>(Shader::Flux) :
         blend ? std::span<const uint32_t>(Shader::Blend) : std::span<const uint32_t>(Shader::Opaque);
     ShaderModule vs(device, vertex, VK_SHADER_STAGE_VERTEX_BIT);
     ShaderModule fs(device, fragment, VK_SHADER_STAGE_FRAGMENT_BIT);
     const VkPipelineShaderStageCreateInfo shaders[] = {vs.stage, fs.stage};
 
-    // 顶点着色器以 gl_VertexIndex 读取现有的 Face 缓冲，阴影拟合也使用同一份网格。
+    // 各顶点着色器以 gl_VertexIndex 读取同一份 Face 缓冲。
     VkPipelineVertexInputStateCreateInfo input{};
     input.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
     VkPipelineInputAssemblyStateCreateInfo assembly{};
@@ -219,11 +227,13 @@ void Graphics::Target::Begin(VkCommandBuffer cmd, VkRect2D region, VkExtent2D vi
 
 void Graphics::Initialize(VkPipelineLayout layout)
 {
-    CreatePass(gpu.device, false, scene.pass);
-    CreatePass(gpu.device, true, shadow.pass);
+    CreatePass(gpu.device, sceneFormats, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, scene.pass);
+    CreatePass(gpu.device, shadowFormats, VK_PIPELINE_STAGE_TRANSFER_BIT, shadow.pass);
+    CreatePass(gpu.device, rsmFormats, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, rsm.pass);
     CreatePipeline(gpu.device, layout, scene.pass, Draw::Opaque, opaquePipeline);
     CreatePipeline(gpu.device, layout, scene.pass, Draw::Blend, blendPipeline);
     CreatePipeline(gpu.device, layout, shadow.pass, Draw::Shadow, shadowPipeline);
+    CreatePipeline(gpu.device, layout, rsm.pass, Draw::Rsm, rsmPipeline);
 }
 
 Graphics::~Graphics()
@@ -234,22 +244,32 @@ Graphics::~Graphics()
     vkDestroyPipeline(gpu.device, blendPipeline, nullptr);
     // 销毁生成阴影深度图的管线，释放阴影绘制所用的资源。
     vkDestroyPipeline(gpu.device, shadowPipeline, nullptr);
+    // 销毁生成反射阴影图的图形管线。
+    vkDestroyPipeline(gpu.device, rsmPipeline, nullptr);
     // 销毁主相机帧缓冲，解除它对深度、颜色和表面信息视图的引用。
     vkDestroyFramebuffer(gpu.device, scene.framebuffer, nullptr);
     // 销毁阴影帧缓冲，解除它对阴影深度视图的引用。
     vkDestroyFramebuffer(gpu.device, shadow.framebuffer, nullptr);
+    // 释放反射阴影帧缓冲对光源视角附件的引用。
+    vkDestroyFramebuffer(gpu.device, rsm.framebuffer, nullptr);
     // 退出渲染器时销毁场景渲染通道，释放定义主相机附件用法的资源。
     vkDestroyRenderPass(gpu.device, scene.pass, nullptr);
     // 销毁阴影渲染通道，释放描述阴影深度图读写规则的资源。
     vkDestroyRenderPass(gpu.device, shadow.pass, nullptr);
+    // 销毁定义反射阴影图写入与采样依赖的渲染通道。
+    vkDestroyRenderPass(gpu.device, rsm.pass, nullptr);
     depth.Release(gpu.device);
     radiance.Release(gpu.device);
     surface.Release(gpu.device);
     shadowDepth.Release(gpu.device);
+    rsmDepth.Release(gpu.device);
+    rsmFlux.Release(gpu.device);
+    rsmNormal.Release(gpu.device);
 }
 
-void Graphics::Resize(VkExtent2D size, uint32_t shadowSide)
+void Graphics::Resize(VkCommandBuffer cmd, VkExtent2D size, uint32_t shadowSide, bool useRsm)
 {
+    constexpr auto colorUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
     // 公用一张足够大的附件，小视图只清除、绘制和复制左上方的方形区域。
     if (shadowSide > shadow.extent.width)
     {
@@ -258,9 +278,34 @@ void Graphics::Resize(VkExtent2D size, uint32_t shadowSide)
         shadow.framebuffer = {};
         shadowDepth.Release(gpu.device);
         const VkExtent2D shadowSize{shadowSide, shadowSide};
-        shadowDepth.Create(gpu, shadowSize, shadowFormat,
+        shadowDepth.Create(gpu, shadowSize, shadowFormats[0],
                            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
         shadow.Create(gpu.device, shadowSize, std::span(&shadowDepth.view, 1));
+    }
+    if (useRsm && !rsm.framebuffer)
+    {
+        rsmFlux.Release(gpu.device);
+        rsmDepth.Create(gpu, rsmSize, rsmFormats[0], VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
+        rsmFlux.Create(gpu, rsmSize, rsmFormats[1], colorUsage);
+        rsmNormal.Create(gpu, rsmSize, rsmFormats[2], colorUsage);
+        const VkImageView views[] = {rsmDepth.view, rsmFlux.view, rsmNormal.view};
+        rsm.Create(gpu.device, rsmSize, views);
+    }
+    else if (!rsmFlux.view)
+    {
+        // 首次启用前，两个未采样的描述符共用 1×1 占位图。启用后可一直绑定已绘制的只读附件。
+        rsmFlux.Create(gpu, {1, 1}, rsmFormats[1], colorUsage);
+        VkImageMemoryBarrier barrier{};
+        barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        barrier.image = rsmFlux.image;
+        barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        // 首次绑定前将占位图切换到片元采样所需的只读布局。
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                             0, 0, nullptr, 0, nullptr, 1, &barrier);
     }
     if (size.width == scene.extent.width && size.height == scene.extent.height)
     {
@@ -272,7 +317,6 @@ void Graphics::Resize(VkExtent2D size, uint32_t shadowSide)
     depth.Release(gpu.device);
     radiance.Release(gpu.device);
     surface.Release(gpu.device);
-    constexpr auto colorUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
     depth.Create(gpu, size, sceneFormats[0], VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
     radiance.Create(gpu, size, sceneFormats[1], colorUsage);
     surface.Create(gpu, size, sceneFormats[2], colorUsage);
@@ -299,15 +343,39 @@ void Graphics::DrawShadow(VkCommandBuffer cmd, uint32_t vertices, VkBuffer depth
     vkCmdCopyImageToBuffer(cmd, shadowDepth.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, depths, 1, &copy);
 }
 
-void Graphics::DrawScene(VkCommandBuffer cmd, uint32_t vertices, bool blend, VkRect2D region) const
+void Graphics::DrawRsm(VkCommandBuffer cmd, uint32_t vertices) const
 {
-    scene.Begin(cmd, region, scene.extent);
+    rsm.Begin(cmd, {{0, 0}, rsmSize}, rsmSize);
+    // 绑定主平行光视角下输出通量和法线的管线。
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, rsmPipeline);
+    // 绘制地面和实体表面，保留主光沿途首先命中的片元。
+    vkCmdDraw(cmd, vertices, 1, 0, 0);
+    // 将两张颜色附件切到只读布局，供后续所有主相机分区共享。
+    vkCmdEndRenderPass(cmd);
+}
+
+void Graphics::DrawScene(VkCommandBuffer cmd, uint32_t vertices, bool blend, bool gi, VkRect2D region) const
+{
+    // 透明链表溢出时，每个分区也要有完整的实体滤波邻域，透明片元仍只收集分区内部。
+    VkRect2D opaque = region;
+    if (gi && blend)
+    {
+        opaque.offset.x = std::max(0, region.offset.x - GI_FILTER_RADIUS);
+        opaque.offset.y = std::max(0, region.offset.y - GI_FILTER_RADIUS);
+        opaque.extent.width = std::min(scene.extent.width, region.offset.x + region.extent.width + GI_FILTER_RADIUS)
+                            - opaque.offset.x;
+        opaque.extent.height = std::min(scene.extent.height, region.offset.y + region.extent.height + GI_FILTER_RADIUS)
+                             - opaque.offset.y;
+    }
+    scene.Begin(cmd, opaque, scene.extent);
     // 绑定不透明管线，启用深度测试和深度写入，为透明物体提供遮挡信息。
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, opaquePipeline);
     // 以实例编号 0 绘制网格，让着色器筛出不透明和镂空材质，写入颜色、深度和表面信息。
     vkCmdDraw(cmd, vertices, 1, 0, 0);
     if (blend)
     {
+        // 将透明链表的写入范围恢复到本次要合成的分区。
+        vkCmdSetScissor(cmd, 0, 1, &region);
         // 切换到透明管线，沿用已有深度剔除被遮挡的片元，同时关闭深度写入。
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, blendPipeline);
         // 以实例编号 1 再绘制同一网格，把可见的透明片元存入每个像素的链表，供后续排序合成。

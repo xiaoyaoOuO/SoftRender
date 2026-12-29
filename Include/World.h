@@ -15,6 +15,7 @@ enum class SceneKind
     IblGrid,
     Ltc,
     Lights,
+    Cathedral,
 };
 
 struct SceneObject
@@ -29,6 +30,7 @@ struct WorldSettings
     IblMode iblMode = IblMode::Full;
     SceneKind sceneKind = SceneKind::Character;
     AntiAliasingMode antiAliasing = AntiAliasingMode::Taa;
+    GiMode gi = GiMode::Off;
 };
 
 class World
@@ -54,6 +56,8 @@ public:
     void RemoveObject(const Object& object);
     AntiAliasingMode GetAntiAliasingMode() const { return antiAliasing; }
     void SetAntiAliasingMode(AntiAliasingMode mode);
+    GiMode GetGiMode() const { return gi; }
+    void SetGiMode(GiMode mode);
     // 场景结构、材质或天空盒变化后调用，让 TAA 从新的画面重新累积。
     void InvalidateTemporalHistory() { resetHistory = true; }
 
@@ -68,12 +72,14 @@ private:
     // 3 行 8 列的镜面球阵：从左到右粗糙度 0 -> 1，用于展示 IBL 预过滤效果。
     void BuildIblGridScene();
     void BuildLtcScene();
+    void BuildCathedralScene();
 
     std::vector<SceneObject> objects;
     std::vector<Light> lights;
     Camera camera;
     WorldLightConfig lightConfig;
     AntiAliasingMode antiAliasing = AntiAliasingMode::Taa;
+    GiMode gi = GiMode::Off;
     bool resetHistory = true;
     bool meshChanged = true;
     SceneKind sceneKind = SceneKind::Character;

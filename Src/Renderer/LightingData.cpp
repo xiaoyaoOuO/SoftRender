@@ -160,15 +160,29 @@ static_assert(sizeof(LightData) == 128 && offsetof(LightData, center) == 16 &&
 static_assert(sizeof(ShadowMapData) == 64 && offsetof(ShadowMapData, quantize) == 48 &&
               offsetof(ShadowMapData, offset) == 56);
 
+// 正交视图直接把世界坐标映射到纹素和 D16 深度，与相机和场景几何无关。
+ShadowMapData DirectionalMap(const Light& light, Word size, Word offset, float padding)
+{
+    const auto basis = light.ShadowBasis();
+    const float texel = 2.f * (light.shadowHalfSize + padding) / size;
+    const auto axis = [&](glm::vec3 v) {
+        return glm::vec4(v / texel, 0.5f * size - glm::dot(v, light.shadowCenter) / texel);
+    };
+    const float nearZ = glm::dot(basis[2], light.shadowCenter) + light.shadowMinZ - padding;
+    const float scale = 65535.f / (light.shadowMaxZ - light.shadowMinZ + 2.f * padding);
+    return {axis(basis[0]), axis(basis[1]), glm::vec4(basis[2], texel),
+            {scale, -nearZ * scale}, offset, size};
+}
+
 ShadowMapData MakeView(const Light& light, Word face, Word size, Word offset)
 {
+    if (!light.IsLocal())
+    {
+        return DirectionalMap(light, size, offset, 0.f);
+    }
     ShadowMapData map{};
     map.offset = offset;
     map.size = size;
-    if (!light.IsLocal())
-    {
-        return map; // 平行光由 Fit.comp 填写。
-    }
     // 与片元选面的轴序一致。绘制和采样共用这组基向量，包括竖直方向的备用上轴。
     const bool point = light.getType() == LightType::Point;
     glm::vec3 d = light.getDirection();
@@ -199,6 +213,7 @@ bool LightingData::UpdateLights(std::span<const Light> lights, float iblIntensit
     dst.clear();
     views.clear();
     shadowPixels = 0;
+    mainDirectional = UINT32_MAX;
     const bool hasArea = std::any_of(lights.begin(), lights.end(), [](const Light& l) {
         return l.enabled && l.getType() == LightType::RectArea;
     });
@@ -216,7 +231,13 @@ bool LightingData::UpdateLights(std::span<const Light> lights, float iblIntensit
         data.nearZ = light.shadowNear;
         data.innerCos = std::cos(glm::radians(light.innerDegrees));
         data.outerCos = std::cos(glm::radians(light.outerDegrees));
-        if (light.getType() == LightType::RectArea)
+        if (light.getType() == LightType::Directional)
+        {
+            // 平行光没有灯位或面光源边长。复用这两个槽，让范围编辑参与灯表变化检测。
+            data.center = glm::vec4(light.shadowCenter, light.shadowHalfSize);
+            data.halfU = glm::vec4(light.shadowMinZ, light.shadowMaxZ, 0, 0);
+        }
+        else if (light.getType() == LightType::RectArea)
         {
             // 与编辑器轮廓共用矩形定义。
             const auto rect = Ltc::Prepare(light);
@@ -228,12 +249,21 @@ bool LightingData::UpdateLights(std::span<const Light> lights, float iblIntensit
             data.halfU = glm::vec4(rect.u, 0);
             data.halfV = glm::vec4(rect.w, 0);
         }
-        else if (data.enabled && light.shadows && glm::any(glm::greaterThan(glm::vec3(data.radiance), glm::vec3(0))))
+        const bool active = data.enabled && glm::any(glm::greaterThan(glm::vec3(data.radiance), glm::vec3(0)));
+        // 主光反弹独立于直接阴影开关，也不占用局部光的视图。
+        if (active && light.getType() == LightType::Directional && mainDirectional == UINT32_MAX)
+        {
+            mainDirectional = index;
+            // 多留一个采样半径，阴影盒边缘也能采到附近的反射面。
+            rsmMap = DirectionalMap(light, RSM_SIZE, 0, RSM_RADIUS);
+        }
+        if (active && light.getType() != LightType::RectArea && light.shadows)
         {
             const Word count = light.getType() == LightType::Point ? 6 : 1;
-            const Word size = light.IsLocal() ? light.shadowSize : SHADOW_SIZE;
+            const Word size = light.shadowSize;
             // 先以整灯为单位预检，两帧的字节上限也保证了纹素编号可用 uint 表示。
-            const bool supported = (size == 512 || size == SHADOW_SIZE) && size <= maxSide;
+            const bool supported = (size == 512 || size == 1024 || (!light.IsLocal() && size == 2048)) &&
+                size <= maxSide;
             if (supported && (shadowPixels + std::uint64_t(size) * size * count) * 4 <= maxBufferBytes &&
                 (views.size() + count) * 2ull * sizeof(ShadowMapData) <= maxBufferBytes)
             {

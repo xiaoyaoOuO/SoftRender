@@ -38,8 +38,9 @@ struct ScenePreset
     const char* label;
 };
 
-constexpr std::array<ScenePreset, 4> ScenePresets{{
+constexpr std::array<ScenePreset, 5> ScenePresets{{
     {SceneKind::Character, "Character"},
+    {SceneKind::Cathedral, "Cathedral"},
     {SceneKind::Lights, "Mixed Lights"},
     {SceneKind::IblGrid, "IBL Grid"},
     {SceneKind::Ltc, "LTC Area Light"},
@@ -206,7 +207,21 @@ bool DrawMaterialParameters(Material& material)
     return changed;
 }
 
-void DrawLightOutlines(const World& world, std::optional<std::size_t> selectedLight, ImVec2 start, ImVec2 size)
+bool EditShadowSize(Light& light)
+{
+    Label(light.getType() == LightType::Point ? "Shadow size per face" : "Shadow size");
+    const char* sizes[] = {"512", "1024", "2048"};
+    int size = light.shadowSize == 512 ? 0 : light.shadowSize == 1024 ? 1 : 2;
+    if (!ImGui::Combo("##size", &size, sizes, light.IsLocal() ? 2 : 3))
+    {
+        return false;
+    }
+    light.shadowSize = 512u << size;
+    return true;
+}
+
+void DrawLightOutlines(const World& world, std::optional<std::size_t> selectedLight,
+                       bool showLights, bool showShadowBounds, ImVec2 start, ImVec2 size)
 {
     const Camera& camera = world.GetCamera();
     const auto vp = camera.getProjectionMatrix() * camera.getViewMatrix();
@@ -217,7 +232,24 @@ void DrawLightOutlines(const World& world, std::optional<std::size_t> selectedLi
                       start.y + size.y * (0.5f - 0.5f*p.y/p.w));
     };
     const auto line = [&](glm::dvec3 from, glm::dvec3 to, ImU32 color, float thickness) {
-        const auto a = vp * glm::vec4(from, 1), b = vp * glm::vec4(to, 1);
+        auto a = vp * glm::vec4(from, 1), b = vp * glm::vec4(to, 1);
+        // 相机可能位于阴影盒内。按相机的 OpenGL 裁剪空间截取可见线段，再做透视除法。
+        for (int axis = 0; axis < 3; ++axis)
+        {
+            for (float side : {-1.f, 1.f})
+            {
+                const float da = a.w + side * a[axis], db = b.w + side * b[axis];
+                if (da < 0 && db < 0)
+                {
+                    return;
+                }
+                if (da < 0 || db < 0)
+                {
+                    auto& outside = da < 0 ? a : b;
+                    outside = glm::mix(a, b, da / (da - db));
+                }
+            }
+        }
         if (a.w > 0 && b.w > 0)
         {
             draw->AddLine(project(a), project(b), color, thickness);
@@ -227,6 +259,25 @@ void DrawLightOutlines(const World& world, std::optional<std::size_t> selectedLi
     for (std::size_t i = 0; i < lights.size(); ++i)
     {
         const Light& light = lights[i];
+        if (showShadowBounds && selectedLight == i && light.getType() == LightType::Directional)
+        {
+            const auto basis = light.ShadowBasis();
+            const auto x = basis[0] * light.shadowHalfSize, y = basis[1] * light.shadowHalfSize;
+            const auto nearCenter = light.shadowCenter + basis[2] * light.shadowMinZ;
+            const auto farCenter = light.shadowCenter + basis[2] * light.shadowMaxZ;
+            const glm::vec3 corners[] = {-x-y, x-y, x+y, -x+y};
+            for (int j = 0; j < 4; ++j)
+            {
+                const auto a = corners[j], b = corners[(j + 1) % 4];
+                line(nearCenter + a, nearCenter + b, IM_COL32(88, 240, 218, 230), 2.f);
+                line(farCenter + a, farCenter + b, IM_COL32(255, 217, 106, 230), 2.f);
+                line(nearCenter + a, farCenter + a, IM_COL32(220, 230, 240, 180), 1.5f);
+            }
+        }
+        if (!showLights)
+        {
+            continue;
+        }
         if (light.IsLocal() && selectedLight == i && light.enabled)
         {
             const glm::vec3 center(light.GetPosition());
@@ -448,9 +499,9 @@ void SceneEditor::DrawViewport(World& world, std::uint64_t frameTexture, int wid
         {
             UpdateCameraControls(world, look, ImGui::IsItemActivated(), deltaTime);
         }
-        if (showLights)
+        if (showLights || (showShadowBounds && selectedLight))
         {
-            DrawLightOutlines(world, selectedLight, imageMin, imageSize);
+            DrawLightOutlines(world, selectedLight, showLights, showShadowBounds, imageMin, imageSize);
         }
         if (!look && tool != Tool::Look)
         {
@@ -572,6 +623,12 @@ void SceneEditor::Draw(World& world, std::uint64_t frameTexture, int renderWidth
     {
         world.SetAntiAliasingMode(static_cast<AntiAliasingMode>(aaMode));
     }
+    int giMode = static_cast<int>(world.GetGiMode());
+    if (ImGui::Combo("GI", &giMode, "Off\0On\0Indirect only\0"))
+    {
+        world.SetGiMode(static_cast<GiMode>(giMode));
+    }
+    ImGui::SetItemTooltip("One diffuse bounce from the main directional light.");
     DrawInspector(world);
     ImGui::EndChild();
 
@@ -684,6 +741,7 @@ void SceneEditor::DrawObjects(World& world, float height)
                 SetStatus(std::string(name) + " added.");
             }
         };
+        add("Directional Light", LightType::Directional);
         add("Spot Light", LightType::Spot);
         add("Point Light", LightType::Point);
         add("Rect Light", LightType::RectArea);
@@ -938,13 +996,7 @@ void SceneEditor::DrawLightInspector(World& world, std::size_t lightIndex)
         Label("Shadow near");
         changed |= ImGui::DragFloat("##near", &light.shadowNear, 0.005f, 0.001f, light.range - 0.001f, "%.3f", clamp);
         ImGui::SetItemTooltip("Casters before the near plane are clipped. Direct lighting is unaffected.");
-        Label(type == LightType::Point ? "Shadow size per face" : "Shadow size");
-        int size = light.shadowSize == 512 ? 0 : 1;
-        if (ImGui::Combo("##size", &size, "512\0" "1024\0"))
-        {
-            light.shadowSize = size == 0 ? 512 : 1024;
-            changed = true;
-        }
+        changed |= EditShadowSize(light);
         ImGui::EndDisabled();
     }
 
@@ -995,6 +1047,25 @@ void SceneEditor::DrawLightInspector(World& world, std::size_t lightIndex)
             light.height = height;
             changed = true;
         }
+    }
+
+    if (type == LightType::Directional)
+    {
+        ImGui::SeparatorText("Fixed shadow bounds");
+        ImGui::Checkbox("Show shadow bounds", &showShadowBounds);
+        ImGui::SetItemTooltip("Cyan marks the near plane, gold the far plane. Move back to see the whole box.");
+        ImGui::TextWrapped("Direct shadows apply only inside this box. Offsets follow the light direction.");
+        changed |= EditVector("Shadow center", light.shadowCenter, 0.05f, "%.3f");
+        Label("Ortho half size");
+        changed |= ImGui::DragFloat("##half", &light.shadowHalfSize, 0.05f, 0.01f, FLT_MAX, "%.3f", clamp);
+        // 偏移沿光线方向，可为负。限值向外取整，确保浮点相减后深度跨度仍至少为 0.01。
+        Label("Near offset");
+        const float maxNear = std::nextafter(light.shadowMaxZ - 0.01f, -FLT_MAX);
+        changed |= ImGui::DragFloat("##minZ", &light.shadowMinZ, 0.05f, -FLT_MAX, maxNear, "%.3f", clamp);
+        Label("Far offset");
+        const float minFar = std::nextafter(light.shadowMinZ + 0.01f, FLT_MAX);
+        changed |= ImGui::DragFloat("##maxZ", &light.shadowMaxZ, 0.05f, minFar, FLT_MAX, "%.3f", clamp);
+        changed |= EditShadowSize(light);
     }
 
     if (changed)

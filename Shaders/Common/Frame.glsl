@@ -19,6 +19,7 @@ layout(std430, binding = 0) readonly buffer Frame {
     uint useFxaa;
     float previousProjectionDepth;
     uint shadowSlot, lightCount, refreshSky, hasBlend;
+    uint giLight, indirectOnly, rsmView, padding;
     Instance instances[];
 };
 #endif

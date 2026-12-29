@@ -1,5 +1,6 @@
 #include "Renderer/VulkanRenderer.h"
 
+#include "Material/Material.h"
 #include "Renderer/FrameData.h"
 #include "Renderer/LightingData.h"
 #include "Renderer/Vulkan/Graphics.h"
@@ -27,8 +28,31 @@ void Barrier(VkCommandBuffer cmd, VkPipelineStageFlags src, VkAccessFlags writes
     barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
     barrier.srcAccessMask = writes;
     barrier.dstAccessMask = reads;
-    // 插入内存屏障，让后续阶段能读到之前写入的数据，例如计算着色器刚算出的阴影投影参数。
+    // 插入内存屏障，让后续阶段能读到之前写入的数据。
     vkCmdPipelineBarrier(cmd, src, dst, 0, 1, &barrier, 0, nullptr, 0, nullptr);
+}
+
+// 只在网格或材质变化时检查。没有材质的面沿用顶点色，纯金属仍可在混合场景中挡光。
+bool HasDiffuseSurface(const FrameInput& frame)
+{
+    for (const auto& mesh : frame.instances)
+    {
+        for (size_t i = 0; i < mesh.triangles.size(); ++i)
+        {
+            const auto index = i < mesh.materialIndices.size() ? mesh.materialIndices[i] : UINT32_MAX;
+            if (index >= mesh.materials.size() || !mesh.materials[index])
+            {
+                return true;
+            }
+            const auto& m = *mesh.materials[index];
+            if (m.GetMetallic() < 1 && m.GetAlphaMode() != AlphaMode::Blend &&
+                (m.GetAlphaMode() != AlphaMode::Mask || m.GetOpacity() >= m.GetAlphaCutoff()))
+            {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 }
 
@@ -39,6 +63,9 @@ struct VulkanRenderer::State
     Graphics graphics;
     FrameData data;
     LightingData lighting;
+    bool hasDiffuseSurface = false;
+    std::array<bool, 2> directionalValid{};
+    bool rsmValid = false;
     std::array<Buffer,BufferCount> buffers;
     std::array<Buffer,Lights+1> staging;
     Buffer counter;
@@ -138,9 +165,25 @@ struct VulkanRenderer::State
             // 即使灯数相同，换序、换类型或重新分配视图也不能继续使用旧的深度。
             data.valid = false;
         }
-        data.Update(frame);
+        if (frame.meshChanged || frame.resetHistory || !buffers[Mesh].handle)
+        {
+            hasDiffuseSurface = HasDiffuseSurface(frame);
+        }
+        const bool useRsm = frame.gi != GiMode::Off && hasDiffuseSurface && lighting.mainDirectional != UINT32_MAX;
+        const auto giLight = useRsm ? lighting.mainDirectional : UINT32_MAX;
+        const bool giChanged = data.header.giLight != giLight;
+        data.Update(frame, giLight);
+        // 框内外都不跟随相机。变换也可能在不重置 TAA 历史的情况下更新。
+        if (lightsChanged || giChanged || frame.meshChanged || frame.resetHistory || data.instancesChanged)
+        {
+            directionalValid.fill(false);
+            rsmValid = false;
+        }
         SyncResources(cmd, frame, lightsChanged);
         auto& h = data.header;
+        // 两帧直接阴影按视图数排列，末尾的 RSM 投影只属于当前帧，不参与历史交换。
+        const auto stride = static_cast<uint32_t>(lighting.views.size());
+        h.rsmView = useRsm ? 2 * stride : UINT32_MAX;
         h.hasBlend = lighting.hasBlend && h.faceCount != 0;
         Upload(cmd, Frame, std::as_bytes(std::span(&h, 1)), std::as_bytes(std::span(data.instances)));
         Resize(Scene, 16 * pixels);
@@ -162,25 +205,27 @@ struct VulkanRenderer::State
             vkCmdFillBuffer(cmd, buffers[Coverage].handle, 8, 8, 0);
         }
 
-        const auto stride = lighting.views.size();
-        Resize(ShadowMaps, 2ull * stride * sizeof(ShadowMapData));
+        Resize(ShadowMaps, (2ull * stride + useRsm) * sizeof(ShadowMapData));
         Resize(Depths, 2ull * lighting.shadowPixels * sizeof(uint16_t));
+        const auto writeMap = [&](size_t index, const ShadowMapData& map) {
+            // 写入当前帧的投影参数，保留历史槽供 TAA 比较前后两帧的阴影。
+            vkCmdUpdateBuffer(cmd, buffers[ShadowMaps].handle, index * sizeof(map), sizeof(map), &map);
+        };
         uint32_t maxSide = 0;
         for (size_t i = 0; i < stride; ++i)
         {
-            const auto& view = lighting.views[i];
-            maxSide = std::max(maxSide, view.map.size);
-            if (frame.lights[view.light].IsLocal())
-            {
-                auto map = view.map;
-                map.offset += h.shadowSlot * lighting.shadowPixels;
-                const auto start = (h.shadowSlot * stride + i) * sizeof(map);
-                // 仅写本帧的透视投影，保留上一帧及待拟合的平行光槽位。
-                vkCmdUpdateBuffer(cmd, buffers[ShadowMaps].handle, start, sizeof(map), &map);
-            }
+            auto map = lighting.views[i].map;
+            maxSide = std::max(maxSide, map.size);
+            map.offset += h.shadowSlot * lighting.shadowPixels;
+            writeMap(h.shadowSlot * stride + i, map);
         }
-        graphics.Resize({h.width, h.height}, maxSide);
-        pipelines.Update(buffers, h.shadowSlot != 0, graphics.RadianceDepth(), graphics.SurfaceChange());
+        if (useRsm && !rsmValid)
+        {
+            writeMap(h.rsmView, lighting.rsmMap);
+        }
+        graphics.Resize(cmd, {h.width, h.height}, maxSide, useRsm);
+        pipelines.Update(buffers, h.shadowSlot != 0, graphics.RadianceDepth(), graphics.SurfaceChange(),
+                         graphics.RsmFlux(), graphics.RsmNormal());
         pipelines.Bind(cmd);
         Barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                 VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT, shaderStages, shaderAccess);
@@ -194,17 +239,27 @@ struct VulkanRenderer::State
         {
             const auto& view = lighting.views[i];
             const auto& light = frame.lights[view.light];
+            if (!light.IsLocal() && directionalValid[h.shadowSlot])
+            {
+                continue;
+            }
             const auto offset = h.shadowSlot * lighting.shadowPixels + view.map.offset;
             const auto source = light.IsLocal() ? glm::vec4(glm::vec3(light.GetPosition()), 1) :
                                                   glm::vec4(light.getDirection(), 0);
-            pipelines.SetShadow(cmd, {source, h.shadowSlot * stride + i, offset});
-            if (!light.IsLocal())
-            {
-                pipelines.Dispatch(cmd, Pass::Fit, 1);
-                Barrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
-                        VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
-            }
+            pipelines.SetShadow(cmd, {source, h.shadowSlot * stride + i});
             graphics.DrawShadow(cmd, 3 * h.faceCount, buffers[Depths].handle, offset * sizeof(uint16_t), view.map.size);
+        }
+        directionalValid[h.shadowSlot] = true;
+    }
+
+    void DrawRsm(VkCommandBuffer cmd, const FrameInput& frame)
+    {
+        const auto& h = data.header;
+        if (h.giLight != UINT32_MAX && !rsmValid)
+        {
+            pipelines.SetShadow(cmd, {glm::vec4(frame.lights[h.giLight].getDirection(), 0), h.rsmView});
+            graphics.DrawRsm(cmd, 3 * h.faceCount);
+            rsmValid = true;
         }
     }
 
@@ -242,7 +297,7 @@ struct VulkanRenderer::State
         }
         Barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, shaderAccess);
-        graphics.DrawScene(cmd, 3 * h.faceCount, h.hasBlend, region);
+        graphics.DrawScene(cmd, 3 * h.faceCount, h.hasBlend, h.giLight != UINT32_MAX, region);
         if (h.hasBlend)
         {
             Barrier(cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -273,6 +328,7 @@ struct VulkanRenderer::State
         VkCommandBuffer cmd = gpu.Begin();
         Prepare(cmd, frame);
         DrawShadows(cmd, frame);
+        DrawRsm(cmd, frame);
         DrawRegion(cmd, {{0, 0}, {frame.width, frame.height}});
         if (frame.aa != AntiAliasingMode::Off)
         {

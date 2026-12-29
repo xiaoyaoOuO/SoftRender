@@ -24,7 +24,8 @@ void main()
         return;
     }
     uint unused;
-    vec3 rgb = shade(ids.x, position, normal, color, uv, dx, dy, unused);
+    vec3 diffuse, n;
+    vec3 rgb = shade(ids.x, position, normal, color, uv, dx, dy, unused, diffuse, n);
     uint index = uint(gl_FragCoord.y) * width + uint(gl_FragCoord.x);
     uint next = atomicExchange(heads[index], slot + 1u);
     layers[slot] = Layer(rgb.r, rgb.g, rgb.b, alpha, gl_FragCoord.z, ids.z, next);

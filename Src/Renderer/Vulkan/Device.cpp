@@ -1,5 +1,6 @@
 #include "Renderer/Vulkan/Device.h"
 #include "Renderer/Vulkan/Pipelines.h"
+#include "Common/Constants.h"
 
 #include <SDL.h>
 #include <SDL_vulkan.h>
@@ -75,7 +76,8 @@ bool SupportsAttachments(VkPhysicalDevice gpu)
         return (properties.optimalTilingFeatures & required) == required;
     };
     constexpr auto color = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
-    return supports(VK_FORMAT_R32G32B32A32_SFLOAT, color) && supports(VK_FORMAT_R32G32_UINT, color) &&
+    return supports(VK_FORMAT_R32G32B32A32_SFLOAT, color) && supports(VK_FORMAT_R32G32B32A32_UINT, color) &&
+           supports(VK_FORMAT_R16G16B16A16_SFLOAT, color) &&
            supports(VK_FORMAT_D32_SFLOAT, VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) &&
            supports(VK_FORMAT_D16_UNORM, VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT |
                                         VK_FORMAT_FEATURE_TRANSFER_SRC_BIT);
@@ -118,10 +120,10 @@ void SelectDevice(Device& target)
         {
             reason = "14 storage buffers per compute stage and descriptor set required";
         }
-        else if (limits.maxComputeWorkGroupInvocations < 128 || limits.maxComputeWorkGroupSize[0] < 128 ||
-                 limits.maxComputeWorkGroupSize[1] < 8)
+        else if (limits.maxComputeWorkGroupInvocations < PIXEL_GROUP * PIXEL_GROUP ||
+                 limits.maxComputeWorkGroupSize[0] < PIXEL_GROUP || limits.maxComputeWorkGroupSize[1] < PIXEL_GROUP)
         {
-            reason = "128-thread compute groups required";
+            reason = "pixel compute group exceeds device limit";
         }
         else if (target.surface && !SupportsSwapchain(gpu))
         {

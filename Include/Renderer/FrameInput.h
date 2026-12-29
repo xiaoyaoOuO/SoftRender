@@ -12,6 +12,13 @@ enum class AntiAliasingMode
     Off,
 };
 
+enum class GiMode
+{
+    Off,
+    On,
+    Indirect,
+};
+
 struct FrameInstance : MeshView
 {
     glm::mat4 model{1.0f};
@@ -30,6 +37,7 @@ struct FrameInput
     const Environment* environment = nullptr;
     float iblIntensity = 1.0f;
     AntiAliasingMode aa = AntiAliasingMode::Taa;
+    GiMode gi = GiMode::Off;
     bool resetHistory = true;
     bool meshChanged = true; // 仅在增删对象或重建预设时重新上传局部几何。
 };

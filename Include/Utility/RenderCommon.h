@@ -22,6 +22,7 @@ namespace RenderCommon
         inline constexpr double FPS_STATISTICS_WINDOW_SECONDS = 0.5;
         // 要加载的模型（相对 assets 目录的路径，ObjLoader 会在多个搜索根下查找）。
         inline constexpr const char* MARY_MODEL_PATH = "assets/mary/mary.obj";
+        inline constexpr const char* CATHEDRAL_MODEL_PATH = "assets/cathedral/cathedral.obj";
         inline constexpr const char* SPHERE_MODEL_PATH = "assets/sphere/sphere.obj";
         // 角色位置：放在场景正中间（x = 0，相机正前方 z = -5.2，画面水平居中）。
         // y = -1.704 让模型脚底（模型空间 y ≈ 0）落在 y ≈ -1.70 的地面上。

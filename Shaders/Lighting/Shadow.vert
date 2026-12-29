@@ -22,7 +22,7 @@ void main()
     }
     else
     {
-        vec2 xy = projectShadow(m, world) * (2.0 / SHADOW_SIZE) - 1.0;
+        vec2 xy = projectShadow(m, world) * (2.0 / float(m.size)) - 1.0;
         float z = dot(world, m.direction.xyz) * m.quantize.x + m.quantize.y;
         gl_Position = vec4(xy, z / 65535.0, 1.0);
     }

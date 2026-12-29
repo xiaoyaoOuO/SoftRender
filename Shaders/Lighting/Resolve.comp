@@ -49,6 +49,43 @@ vec3 composite(uint head, vec3 rgb)
     return rgb;
 }
 
+vec3 guideNormal(uint bits)
+{
+    vec3 n = vec3((uvec3(bits) >> uvec3(16,21,26)) & 31u);
+    return normalize(n - 15.5);
+}
+
+// 只平滑入射光，最后乘中心像素的材质，保留贴图细节。中心样本自身的权重始终为一。
+vec3 filteredBounce(ivec2 xy, uvec4 center, float depth)
+{
+    vec3 n = guideNormal(center.w);
+    float total = 0.0;
+    vec3 sum = vec3(0);
+    for (int y = -GI_FILTER_RADIUS; y <= GI_FILTER_RADIUS; ++y)
+    {
+        for (int x = -GI_FILTER_RADIUS; x <= GI_FILTER_RADIUS; ++x)
+        {
+            ivec2 p = xy + ivec2(x,y);
+            if (any(greaterThanEqual(uvec2(p), uvec2(width,height))))
+            {
+                continue;
+            }
+            uvec4 tap = texelFetch(surfaceChange, p, 0);
+            if (tap.x != center.x || (tap.y >> 8) == 0u)
+            {
+                continue;
+            }
+            float delta = abs(texelFetch(radianceDepth, p, 0).w - depth);
+            float weight = (1.0 - smoothstep(0.01, 0.04, delta / max(1.0-depth, 1e-5)))
+                         * smoothstep(0.75, 0.98, dot(n,guideNormal(tap.w)));
+            sum += vec3(unpackHalf2x16(tap.z), unpackHalf2x16(tap.w).x) * weight;
+            total += weight;
+        }
+    }
+    vec3 diffuse = unpackUnorm4x8(center.y).yzw;
+    return diffuse * diffuse * (sum / total);
+}
+
 void main()
 {
     uvec2 local = gl_GlobalInvocationID.xy;
@@ -66,9 +103,17 @@ void main()
         outputColor[skyIndex] = sampleSky(ray);
     }
 
-    uvec2 info = texelFetch(surfaceChange, ivec2(xy), 0).xy;
+    uvec4 info = texelFetch(surfaceChange, ivec2(xy), 0);
     vec4 hit = texelFetch(radianceDepth, ivec2(xy), 0);
-    vec3 rgb = info.x == 0u ? decodeColor(outputColor[skyIndex]) : hit.rgb;
+    vec3 rgb = hit.rgb;
+    if (info.x == 0u)
+    {
+        rgb = indirectOnly != 0u ? vec3(0) : decodeColor(outputColor[skyIndex]);
+    }
+    else if ((info.y >> 8) != 0u)
+    {
+        rgb += filteredBounce(ivec2(xy), info, hit.w);
+    }
     float depth = info.x == 0u ? uintBitsToFloat(0x7f7fffffu) : hit.w;
     uint head = hasBlend != 0u ? heads[index] : 0u;
     if (head != 0u)
@@ -83,6 +128,6 @@ void main()
         atomicMax(maxY, xy.y);
     }
     uint color = encodeColor(rgb);
-    pixels[index] = Pixel(color, depth, info.x, (info.y << 8) | uint(head != 0u));
+    pixels[index] = Pixel(color, depth, info.x, ((info.y & 255u) << 8) | uint(head != 0u));
     outputColor[index] = color;
 }

@@ -28,13 +28,14 @@ cmake --build --preset mingw64-release --target screenshot
 ## 设备要求
 
 - Vulkan 1.1，同一队列支持图形和计算。窗口模式还需该队列支持呈现，并有可用的 RGBA8 或 BGRA8 UNORM 表面。无窗口模式也使用硬件光栅化。
-- 128 线程计算工作组，每阶段和每描述符集至少 14 个存储缓冲。透明片元链表需要 `fragmentStoresAndAtomics`。
-- 主相机使用 D32_SFLOAT 深度附件及可采样的 R32G32B32A32_SFLOAT、R32G32_UINT 颜色附件。平行光、聚光灯和点光源使用可复制到缓冲的 D16_UNORM 深度附件。设备不兼容时查看控制台错误。
+- 8×8 线程计算工作组，每阶段和每描述符集至少 14 个存储缓冲。透明片元链表需要 `fragmentStoresAndAtomics`。
+- 主相机使用 D32_SFLOAT 深度附件及可采样的 R32G32B32A32_SFLOAT、R32G32B32A32_UINT 颜色附件。平行光、聚光灯和点光源使用可复制到缓冲的 D16_UNORM 深度附件。反射阴影图还需要可采样的 R16G16B16A16_SFLOAT 颜色附件。启动时即检查这些格式。
 
 ## 资源与许可
 
 `assets/` 大部分由 Git 忽略。新检出需按[本机输入清单](validation/assets.sha256)恢复要使用的文件，清单记录校验值，不包含模型和图片。默认 Character 需要 Mary 的 OBJ、MTL 和颜色贴图，球阵和 LTC 需要 Sphere 的 OBJ 与 MTL。额外模型可在 Assets 中加载。三份完整环境为 GraceCathedral、Indoor、Skybox。CornellBox 只有天空，PureSky 的 HDR 不作为六面图加载。
 
+- 教堂预设使用 `assets/cathedral/cathedral.obj`、同目录的 `cathedral.mtl` 和六张 PNG 贴图。
 - 资源从当前目录、注册的程序目录及上级目录查找。缺 Mary 会保留地面和太阳，缺环境分量会记录警告。
 - 模型、图片和烘焙数据沿用本地输入，未核实对外分发许可。代码和数据表的许可见 [ImGui](third_party/imgui/LICENSE.txt)、[stb](third_party/stb/LICENSE)、[LTC](third_party/ltc/LICENSE)。打包时保留 SDL2 与 GLM 上游许可，桌面构建在程序旁复制 `LTC-LICENSE.txt`。
 - 离线工具保留在 `tools/`。检查环境可用 `python tools/bake_ibl.py --check assets/cubemap/GraceCathedral`。球模型与 LTC 表不需要在应用启动时生成。
@@ -47,19 +48,40 @@ cmake --build --preset mingw64-release --target screenshot
 
 在 **Scene → Preset → Mixed Lights** 查看 Mary 和地面的混合照明。左侧为暖红聚光灯，右侧为蓝色点光源，另有白色平行光和 LTC 矩形灯。默认关闭环境。想单独观察某盏灯，可在 Scene 的 Lights 列表逐盏选中，把其他灯的 **Enabled** 关掉。
 
-- 用 **+ Light** 添加 Spot、Point 或 Rect。局部灯以镜头前方最近物体原点的轴向深度估算观察目标，无前方物体时使用 5 个单位。Spot 默认对准目标。添加后自动选中，用 **Remove Light** 删除。
+- 用 **+ Light** 添加 Directional、Spot、Point 或 Rect。局部灯以镜头前方最近物体原点的轴向深度估算观察目标，无前方物体时使用 5 个单位。Spot 默认对准目标。添加后自动选中，用 **Remove Light** 删除。
 - 在 **Inspector** 调节线性颜色、强度和位置。**Enabled** 关闭整盏灯，**Shadows** 只关闭它自己的遮挡。**Show light outlines** 显示所选局部灯的范围以及矩形灯轮廓。聚光灯内锥为青色、外锥为金色。辅助线不参与场景绘制和快照。
 - **Range** 同时控制球形光照截止和透视远裁面。距离权重为 `max(1 − (d / Range)⁴, 0) / max(d², 0.0001)`，灯心处跳过贡献。Spot 的 **Direction** 指向光照传播方向，按内外半角的余弦做平滑过渡。角度以度输入，要求 `0 ≤ inner < outer < 90`。
 - **Shadow near** 只影响投影，必须大于 0 且小于射程。近裁面之前的遮挡可能遗漏。局部灯可选 512 或 1024，点光源按每面设置。固定灯位、方向、外锥、射程和近裁面后，镜头移动、TAA 抖动或物体增删均不改变局部灯投影。深度仍逐帧重绘。
 
 | 灯型 | 默认参数 | 阴影视图 | 双帧 D16 |
 | --- | --- | --- | ---: |
-| 平行光 | 自动拟合投射者 | 正交 1024² | 4 MiB |
+| 平行光 | 中心 (0, 0, −5.2)，半宽 2.1，深度偏移 [−4, 4] | 正交 1024² | 4 MiB |
 | Spot | 强度 40，射程 10，近裁面 0.05，半角 20° / 30° | 透视 1024² | 4 MiB |
 | Point | 强度 14，射程 10，近裁面 0.05 | 六面各 90°、512² | 6 MiB |
 | Rect | 沿用 LTC | 无 | 0 |
 
 混合预设共 8 个视图，占用 14 MiB 双帧深度，另有投影表和一张按需扩大的共用深度附件。点光源切为每面 1024² 后，单灯双帧深度为 24 MiB。按灯序检查设备的图像、视口和存储缓冲上限，超限时控制台提示灯号和原因，整盏灯保留无阴影直接光。不能据此保证设备实际剩余显存充足。
+
+### 平行光固定阴影范围
+
+选中 **Directional Light**，在 **Inspector → Fixed shadow bounds** 勾选 **Show shadow bounds**。青色为近平面，金色为远平面。模型和接收影子的地面都要落入框内。框外仍有直接光，靠近边缘时会为 PCF 采样留出少量空白。
+
+- **Shadow center** 设置世界空间参考点。**Ortho half size** 为正交投影的半宽和半高。**Near offset** 与 **Far offset** 是从参考点沿光线传播方向量出的有符号距离。改变光向会绕参考点转动阴影盒。
+- **Shadow size** 可选 512、1024 或 2048。默认宽度 4.2，1024 分辨率时每个纹素约覆盖 0.0041 个世界单位。相同分辨率下扩大范围会降低细节。添加灯光、增删模型和移动镜头均不会自动调整范围。
+- 静态场景复用平行光深度和 RSM。TAA 的两个直接阴影槽各自首次使用时绘制一次。灯表、网格、模型变换、投影开关或材质等改变时会更新。只移动相机或改变 TAA 抖动不需要重绘。局部光仍逐帧绘制。
+
+### RSM 全局光照
+
+在 **Scene → Preset → Cathedral** 进入教堂，保持初始机位和平行光阴影不变。在 **Inspector → GI** 先选 **Off** 看左侧柱身上的直射光，再切到 **On** 看右侧柱列、拱顶和中间过道的暗部。切到 **Indirect only** 可单独检查反弹光。用 `--environment off` 启动可排除环境光。
+
+教堂预设将 IBL 强度设为默认值的 15%。仅在这个预设中，彩窗材质 Sapphire 和 Rosace 使用 Blend，石窗棂仍投影。阳光可穿过玻璃，投影没有彩色滤光效果。原始 OBJ 和 MTL 保持不变。
+
+选择 **Character**，关掉环境光，在 **Inspector → GI** 切换 **Off**（默认）、**On** 和 **Indirect only**。观察角色下巴、袖口和裙摆下方来自地面的补光，再看脚边地面上来自蓝色衣物的染色。**Mixed Lights** 中可保留红蓝局部灯作对照。
+
+- 只计算第一盏启用、有效且有正辐射贡献的平行光的一次漫反射。`Shadows` 只控制直接阴影。关闭这盏灯的 `Enabled` 才会切到下一盏有效平行光。没有主光时，On 与 Off 相同，Indirect only 为黑色。Spot、Point、LTC、IBL、自发光和镜面项均不参与反弹。
+- 512² 反射阴影图与直接阴影共用中心和方向。每个面向外扩展一个采样半径（3.5 个世界单位），保留附近的反射面，包括镜头外的表面和不投射直接阴影的地面。需要更新时在直接阴影之后独立绘制。投影槽为 `2 × viewStride`，位于两帧直接阴影视图之后。两张 RGBA16F 分别保存漫反射通量密度与深度、世界法线与命中标记。
+- Opaque 和通过裁剪的 Mask 在半径 3.5 的光空间圆盘内取 32 个样本。相邻像素交错使用 25 组序列。合成时按物体编号、深度和法线做 5×5 滤波，再乘中心像素的漫反射率。金属能遮挡太阳，纯金属不贡献漫反射。Blend 只参与原有透明合成，溢出重绘时实体多画两像素边界供滤波使用。
+- 只测试太阳到反射面的遮挡。反射面和接收面之间有隔板时仍会漏光。过大的投影范围也会降低反射图对小物体的采样精度。实测与合并绘制对照见[验证记录](validation/Vulkan.md)。
 
 ### 视口操作
 
@@ -78,6 +100,10 @@ cmake --build --preset mingw64-release --target screenshot
 $exe = '.\build\mingw64-release\bin\SoftRender.exe'
 & $exe --help
 & $exe --headless --scene character --aa off --snapshot mary.ppm
+& $exe --scene character --environment off --gi on
+& $exe --scene cathedral --gi off
+& $exe --headless --scene character --environment off --aa off --gi indirect --snapshot bounce.ppm
+& $exe --scene lights --gi on
 & $exe --scene lights
 & $exe --headless --scene lights --aa taa --snapshot lights.ppm
 & $exe --headless --scene iblgrid --ibl specular --aa taa --snapshot grid.ppm
@@ -87,9 +113,10 @@ $exe = '.\build\mingw64-release\bin\SoftRender.exe'
 | 参数 | 含义 |
 | --- | --- |
 | `--width`、`--height` | 内部尺寸，默认 1280×720。改变窗口大小只影响显示 |
-| `--scene` | `character`、`iblgrid`、`ltc`、`lights` |
+| `--scene` | `character`、`cathedral`、`iblgrid`、`ltc`、`lights` |
 | `--environment` | 六面图目录或 `off`。默认 GraceCathedral，LTC 和 Mixed Lights 默认关闭 |
 | `--ibl` | `full`、`diffuse`、`specular`、`off`。关闭 IBL 仍可显示天空 |
+| `--gi` | `off`（默认）、`on`（叠加一次漫反射）、`indirect`（仅显示反弹光） |
 | `--aa` | `taa`、`fxaa`、`off` |
 | `--time` | 非负有限的初始秒数，沿用原有时钟，不会自动旋转角色 |
 | `--headless` | 跳过 SDL 窗口和交换链，单独使用会连续渲染 |
@@ -99,7 +126,7 @@ $exe = '.\build\mingw64-release\bin\SoftRender.exe'
 
 1. `Application` 协调时钟、输入和编辑。编辑完成后，`World::BuildFrameInput` 按提交顺序借用场景网格。几何上传和时域历史失效分开跟踪。
 2. `FrameData` 和 `LightingData` 负责矩阵、数据布局和资源版本。Vulkan 对象只出现在渲染和平台代码中。单队列、单帧在途，重用内存前等待上次提交完成。
-3. `LightingData` 按灯序生成视图清单和 D16 纹素偏移。局部光由 CPU 固定投影，平行光由 `Fit.comp` 写入指定槽位。点光源按 +X、−X、+Y、−Y、+Z、−Z 选面，双线性 PCF 越界时重选面并重算透视深度。`Graphics` 用独立于主相机的绘制命令生成阴影深度图，保留两帧深度供 PCF 和 TAA 使用。阴影和主相机共用网格，均由硬件执行裁剪、三角形覆盖测试、插值和深度测试。
+3. `LightingData` 按灯序生成视图清单和 D16 纹素偏移。CPU 直接根据灯光参数构造固定的正交或透视投影，计算范围不访问网格。点光源按 +X、−X、+Y、−Y、+Z、−Z 选面，双线性 PCF 越界时重选面并重算透视深度。`Graphics` 用独立于主相机的绘制命令生成阴影深度图，保留两帧深度供 PCF 和 TAA 使用。阴影和主相机共用网格，均由硬件执行裁剪、三角形覆盖测试、插值和深度测试。
 4. 主相机先绘制 Opaque 和 Mask，再绘制只测试深度的 Blend。片元着色器共享 PBR、LTC、IBL 和贴图采样逻辑。两次绘制沿用原始面序，实体等深时先提交的面可见。
 5. `Resolve.comp` 从每个像素的透明片元链表中按深度排序，等深时后提交的面先混合。在线性空间合成实体、天空和透明片元后编码。可能超出链表容量时，程序读回 4 字节计数。若溢出，程序沿长边二分绘制区域，用相同视口重新绘制后分别合成。高重叠场景会增加同步和重绘成本。
 6. TAA 或 FXAA 在整幅画面合成后运行。`Presenter` 将结果复制到 UI 纹理或显示，`Snapshot` 仅在有快照请求时读回场景像素。轮廓与 UI 均不进入场景像素。

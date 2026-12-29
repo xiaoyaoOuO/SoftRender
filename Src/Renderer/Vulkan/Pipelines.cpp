@@ -43,7 +43,7 @@ Pipelines::~Pipelines()
 {
     for (auto pipeline : pipelines)
     {
-        // 逐个销毁用于阴影拟合、画面合成和抗锯齿的计算管线，释放设备资源。
+        // 逐个销毁用于画面合成和抗锯齿的计算管线，释放设备资源。
         vkDestroyPipeline(device, pipeline, nullptr);
     }
     // 销毁图形和计算管线共用的布局，回收描述资源绑定和推送常量范围的对象。
@@ -74,7 +74,8 @@ void Pipelines::Initialize()
     }
     for (uint32_t i = BufferCount; i < BindingCount; ++i)
     {
-        entries[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+        const auto stage = i >= RsmFlux ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_COMPUTE_BIT;
+        entries[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, stage, nullptr};
     }
     VkDescriptorSetLayoutCreateInfo setInfo{};
     setInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
@@ -105,7 +106,7 @@ void Pipelines::Initialize()
     VkSamplerCreateInfo sample{};
     sample.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
     sample.magFilter = sample.minFilter = VK_FILTER_NEAREST;
-    // 创建最近邻采样器，供合成阶段的颜色深度图和表面信息图共用。
+    // 创建最近邻采样器，供主相机读取反射阴影图及合成阶段读取场景附件时共用。
     CheckVulkan(vkCreateSampler(device, &sample, nullptr, &sampler), "Create scene sampler");
 
     const VkPushConstantRange range{pushStages, 0, sizeof(ShadowPass)};
@@ -118,7 +119,7 @@ void Pipelines::Initialize()
     // 创建共用的管线布局，约定图形和计算着色器如何接收描述符集和推送常量。
     CheckVulkan(vkCreatePipelineLayout(device, &layoutInfo, nullptr, &layout), "Create scene layout");
 
-    const std::span<const uint32_t> shaders[] = {Shader::Fit, Shader::Resolve, Shader::Taa, Shader::Fxaa};
+    const std::span<const uint32_t> shaders[] = {Shader::Resolve, Shader::Taa, Shader::Fxaa};
     static_assert(std::size(shaders) == static_cast<size_t>(Pass::Count));
     for (size_t i = 0; i < pipelines.size(); ++i)
     {
@@ -127,20 +128,23 @@ void Pipelines::Initialize()
         pipeline.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
         pipeline.layout = layout;
         pipeline.stage = module.stage;
-        // 为当前计算着色器创建管线，便于按需调度阴影拟合、画面合成或抗锯齿任务。
+        // 为当前计算着色器创建管线，便于按需调度画面合成或抗锯齿任务。
         CheckVulkan(vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &pipeline, nullptr, &pipelines[i]),
                     "Create compute pipeline");
     }
 }
 
 void Pipelines::Update(const std::array<Buffer,BufferCount>& buffers, bool swapHistory,
-                       VkImageView radianceDepth, VkImageView surfaceChange)
+                       VkImageView radianceDepth, VkImageView surfaceChange, VkImageView rsmFlux, VkImageView rsmNormal)
 {
     std::array<VkDescriptorBufferInfo,BufferCount> infos{};
     const VkDescriptorImageInfo images[] = {
         {sampler, radianceDepth, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-        {sampler, surfaceChange, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}
+        {sampler, surfaceChange, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+        {sampler, rsmFlux, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+        {sampler, rsmNormal, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}
     };
+    static_assert(std::size(images) == BindingCount - BufferCount);
     std::array<VkWriteDescriptorSet,BindingCount> writes{};
     for (uint32_t i = 0; i < BindingCount; ++i)
     {
@@ -151,7 +155,7 @@ void Pipelines::Update(const std::array<Buffer,BufferCount>& buffers, bool swapH
         write.descriptorCount = 1;
         if (i < BufferCount)
         {
-            const auto& buffer = buffers[swapHistory && i >= PreviousHistory ? i^1u : i];
+            const auto& buffer = buffers[swapHistory && (i == PreviousHistory || i == NextHistory) ? i^1u : i];
             infos[i] = {buffer.handle, 0, buffer.size};
             write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             write.pBufferInfo = &infos[i];
@@ -176,7 +180,7 @@ void Pipelines::Bind(VkCommandBuffer cmd) const
 
 void Pipelines::SetShadow(VkCommandBuffer cmd, const ShadowPass& shadow) const
 {
-    // 传入光源方向或位置、投影视图槽和 D16 纹素偏移。
+    // 传入光源方向或位置以及投影视图槽。
     vkCmdPushConstants(cmd, layout, pushStages, 0, sizeof(shadow), &shadow);
 }
 

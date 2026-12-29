@@ -1,4 +1,6 @@
 #define PIXEL_GROUP 8
-#define SHADOW_SIZE 1024
-#define FIT_GROUP 128
+#define RSM_SIZE 512
+#define RSM_RADIUS 3.5f
+#define RSM_SAMPLES 32
+#define GI_FILTER_RADIUS 2
 #define LAYER_WORDS 7

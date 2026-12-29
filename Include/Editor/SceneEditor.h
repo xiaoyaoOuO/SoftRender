@@ -72,6 +72,7 @@ private:
     std::array<char, 1024> texturePath{};
     std::array<char, 1024> opacityTexturePath{};
     bool showLights = false;
+    bool showShadowBounds = false;
     std::string status;
     std::string statusDetails;
     std::string loadingName;

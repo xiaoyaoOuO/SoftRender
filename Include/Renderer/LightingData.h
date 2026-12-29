@@ -31,7 +31,9 @@ struct LightingData
     bool UpdateLights(std::span<const Light> lights, float iblIntensity,
                       std::uint32_t maxBufferBytes, std::uint32_t maxSide);
     std::vector<ShadowView> views;
+    ShadowMapData rsmMap{};
     std::uint32_t shadowPixels = 0;
+    std::uint32_t mainDirectional = UINT32_MAX;
 
     // 绑定 2…5 依次为材质、贴图、环境和灯光。贴图与环境只在资源变化时重新生成。
     std::array<std::vector<std::uint32_t>, 3> buffers;

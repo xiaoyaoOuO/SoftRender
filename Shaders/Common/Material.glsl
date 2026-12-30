@@ -8,7 +8,7 @@ struct MaterialData
     vec4 emissiveOpacity;
     uint diffuseMap;
     uint alphaMap;
-    uint mode;
+    uint mode; // 低两位为透明模式，第 2 位表示 UV 重复平铺。
     float cutoff;
 };
 
@@ -63,20 +63,33 @@ vec4 readTexel(uint offset, uint format, uint index)
                                  textures.words[i + 2], textures.words[i + 3]));
 }
 
-vec4 sampleMip(uint header, vec2 uv)
+vec4 sampleMip(uint header, vec2 uv, bool repeatUv)
 {
     uvec2 size = uvec2(textures.words[header], textures.words[header + 1]);
     uint format = textures.words[header + 2];
     uint offset = textures.words[header + 3];
-    vec2 pixel = clamp(uv * vec2(size) - 0.5, vec2(0), vec2(size) - 1.0);
-    uvec2 lo = uvec2(pixel), hi = min(lo + 1u, size - 1u);
+    vec2 pixel;
+    uvec2 lo, hi;
+    if (repeatUv)
+    {
+        // 用原始 UV 的导数选完层级后再平铺，边界两侧的纹素也参与双线性插值。
+        pixel = fract(uv) * vec2(size) - 0.5;
+        lo = uvec2(floor(pixel) + vec2(size)) % size;
+        hi = (lo + 1u) % size;
+    }
+    else
+    {
+        pixel = clamp(uv * vec2(size) - 0.5, vec2(0), vec2(size) - 1.0);
+        lo = uvec2(pixel);
+        hi = min(lo + 1u, size - 1u);
+    }
     vec2 f = fract(pixel);
     uint top = lo.y * size.x, bottom = hi.y * size.x;
     return mix(mix(readTexel(offset, format, top + lo.x), readTexel(offset, format, top + hi.x), f.x),
                mix(readTexel(offset, format, bottom + lo.x), readTexel(offset, format, bottom + hi.x), f.x), f.y);
 }
 
-vec4 sampleMap(uint header, vec2 uv, vec2 dx, vec2 dy)
+vec4 sampleMap(uint header, vec2 uv, vec2 dx, vec2 dy, bool repeatUv)
 {
     if (header == 0u)
     {
@@ -88,20 +101,21 @@ vec4 sampleMap(uint header, vec2 uv, vec2 dx, vec2 dy)
     float last = float(findMSB(max(size.x, size.y)));
     float lod = footprint > 1.0 ? min(log2(footprint), last) : 0.0;
     uint level = header + 4u * uint(lod);
-    vec4 value = sampleMip(level, uv);
+    vec4 value = sampleMip(level, uv, repeatUv);
     if (fract(lod) > 0.0)
     {
-        value = mix(value, sampleMip(level + 4u, uv), fract(lod));
+        value = mix(value, sampleMip(level + 4u, uv, repeatUv), fract(lod));
     }
     return value;
 }
 
-uint alphaMode(uint matId) { return materials[matId].mode; }
+uint alphaMode(uint matId) { return materials[matId].mode & 3u; }
+bool repeatsUv(uint matId) { return (materials[matId].mode & 4u) != 0u; }
 float alphaCutoff(uint matId) { return materials[matId].cutoff; }
 
 vec3 sampleColor(uint matId, vec3 color, vec2 uv, vec2 dx, vec2 dy)
 {
-    return matId == 0u ? color : sampleMap(materials[matId].diffuseMap, uv, dx, dy).rgb;
+    return matId == 0u ? color : sampleMap(materials[matId].diffuseMap, uv, dx, dy, repeatsUv(matId)).rgb;
 }
 
 vec3 baseColor(uint matId, vec3 texel)
@@ -122,7 +136,7 @@ float sampleAlpha(uint matId, vec2 uv, vec2 dx, vec2 dy)
     {
         return 1.0;
     }
-    float alpha = sampleMap(materials[matId].alphaMap, uv, dx, dy).a;
+    float alpha = sampleMap(materials[matId].alphaMap, uv, dx, dy, repeatsUv(matId)).a;
     return clamp(materials[matId].emissiveOpacity.a * alpha, 0.0, 1.0);
 }
 #endif

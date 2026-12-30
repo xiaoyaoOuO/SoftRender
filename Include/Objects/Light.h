@@ -29,6 +29,7 @@ public:
 
     bool IsValid() const;
     bool IsLocal() const { return type == LightType::Point || type == LightType::Spot; }
+    bool SupportsRsm() const { return type == LightType::Directional || type == LightType::Spot; }
     LightType getType() const { return type; }
     void setType(LightType newType);
 

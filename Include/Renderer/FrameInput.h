@@ -45,6 +45,7 @@ struct FrameInput
     float iblIntensity = 1.0f;
     AntiAliasingMode aa = AntiAliasingMode::Taa;
     GiMode gi = GiMode::Off;
+    std::uint32_t rsmSource = UINT32_MAX; // 自动选择灯表中第一盏有效的平行光或聚光灯。
     GiPreview giPreview = GiPreview::Composite;
     std::uint32_t ssdoSamples = 16;
     bool resetHistory = true;

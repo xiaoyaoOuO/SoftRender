@@ -345,7 +345,7 @@ void Graphics::DrawShadow(VkCommandBuffer cmd, uint32_t vertices, VkBuffer depth
 void Graphics::DrawRsm(VkCommandBuffer cmd, uint32_t vertices) const
 {
     rsm.Begin(cmd, {{0, 0}, rsmSize}, rsmSize);
-    // 绑定主平行光视角下输出通量和法线的管线。
+    // 绑定从所选光源视角输出通量和法线的管线。
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, rsmPipeline);
     // 绘制地面和实体表面，保留主光沿途首先命中的片元。
     vkCmdDraw(cmd, vertices, 1, 0, 0);

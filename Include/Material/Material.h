@@ -58,6 +58,8 @@ public:
     void SetDiffuseTexture(std::shared_ptr<Texture2D> texture);
     const Texture2D* GetDiffuseTexture() const { return diffuseTexture.get(); }
     bool HasDiffuseTexture() const;
+    bool RepeatsUv() const { return repeatUv; }
+    void SetRepeatUv(bool repeat) { repeatUv = repeat; }
 
     const std::string& GetOpacityTexturePath() const { return opacityTexturePath; }
     void SetOpacityTexturePath(const std::string& path) { opacityTexturePath = path; }
@@ -76,6 +78,7 @@ private:
     float Roughness = DefaultRoughness;   // 粗糙度
     float Metallic  = DefaultMetallic;    // 金属度
     AlphaMode alphaMode = AlphaMode::Opaque;
+    bool repeatUv = false;
     float opacity = 1.0f;
     float alphaCutoff = 0.5f;
     std::string diffuseTexturePath;       // map_Kd 原始声明

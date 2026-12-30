@@ -2,6 +2,7 @@
 #include <filesystem>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -32,10 +33,11 @@ void PrintUsage(const std::string& executable)
         << "Options:\n"
         << "  --width <pixels>     Framebuffer width  (default: 1280)\n"
         << "  --height <pixels>    Framebuffer height (default: 720)\n"
-        << "  --scene <name>       character (default), cathedral, iblgrid, ltc or lights\n"
-        << "  --environment <dir>  Environment directory or off (ltc/lights: off, others: assets/cubemap/GraceCathedral)\n"
+        << "  --scene <name>       character (default), cathedral, sponza, iblgrid, ltc or lights\n"
+        << "  --environment <dir>  Environment directory or off (sponza: Skybox, ltc/lights: off, others: GraceCathedral)\n"
         << "  --ibl <mode>         full (default), diffuse, specular, or off (sky only)\n"
-        << "  --gi <mode>          off (default), on, indirect (bounce only) or visibility (SSDO + diffuse IBL)\n"
+        << "  --ibl-intensity <n>  Environment lighting multiplier (>= 0, default from scene preset)\n"
+        << "  --gi <mode>          off, on, indirect (bounce only) or visibility (SSDO + diffuse IBL). Default: sponza on, others off.\n"
         << "  --gi-method <name>   rsm (default) or ssdo. Does not enable GI by itself.\n"
         << "  --ssdo-samples <n>   8, 16 (default) or 32 samples per half-resolution pixel\n"
         << "  --aa <mode>          taa (default), fxaa, or off\n"
@@ -91,8 +93,7 @@ try
 #endif
     ScreenConfig config;
     WorldSettings settings;
-    bool explicitEnvironment = false;
-    bool giEnabled = false;
+    std::optional<bool> giEnabled;
     GiMode giMethod = GiMode::Rsm;
     float startTime = 0.0f;
 
@@ -128,7 +129,6 @@ try
             if (argument == "--environment" && !value.empty())
             {
                 settings.environmentDirectory = value;
-                explicitEnvironment = true;
             }
             else if (argument == "--scene" && value == "character")
             {
@@ -137,6 +137,10 @@ try
             else if (argument == "--scene" && value == "cathedral")
             {
                 settings.sceneKind = SceneKind::Cathedral;
+            }
+            else if (argument == "--scene" && value == "sponza")
+            {
+                settings.sceneKind = SceneKind::Sponza;
             }
             else if (argument == "--scene" && value == "lights")
             {
@@ -216,21 +220,29 @@ try
         {
             config.snapshotPath = argv[++i];
         }
-        else if (argument == "--time")
+        else if (argument == "--time" || argument == "--ibl-intensity")
         {
             // 显式处理缺参数/非法值，给出比通用 "unknown argument" 更准确的报错。
             if (i + 1 >= argc)
             {
-                std::cerr << "Missing value for --time\n\n";
+                std::cerr << "Missing value for " << argument << "\n\n";
                 PrintUsage(argv[0]);
                 return 1;
             }
-            const char* timeText = argv[++i].c_str();
-            if (!RenderCommon::ParseTimeSeconds(timeText, &startTime))
+            const char* text = argv[++i].c_str();
+            float value;
+            if (!RenderCommon::ParseNonNegativeFloat(text, &value))
             {
-                std::cerr << "Invalid value for --time: '" << timeText
-                          << "' (expected a non-negative number of seconds)\n";
+                std::cerr << "Invalid value for " << argument << ": '" << text << "' (expected a non-negative number)\n";
                 return 1;
+            }
+            if (argument == "--time")
+            {
+                startTime = value;
+            }
+            else
+            {
+                settings.iblIntensity = value;
             }
         }
         else if (argument == "-h" || argument == "--help")
@@ -246,11 +258,7 @@ try
         }
     }
 
-    settings.gi = giEnabled ? giMethod : GiMode::Off;
-    if (!explicitEnvironment && (settings.sceneKind == SceneKind::Ltc || settings.sceneKind == SceneKind::Lights))
-    {
-        settings.environmentDirectory = "off";
-    }
+    settings.gi = giEnabled.value_or(settings.sceneKind == SceneKind::Sponza) ? giMethod : GiMode::Off;
     RegisterExecutableDirectory(argv[0]);
     Application app;
     if (!app.Initialize(config, settings, startTime))

@@ -54,6 +54,7 @@ cmake --build --preset mingw64-release --target screenshot
 `assets/` 大部分由 Git 忽略。新检出需按[本机输入清单](validation/assets.sha256)恢复要使用的文件，清单记录校验值，不包含模型和图片。默认 Character 需要 Mary 的 OBJ、MTL 和颜色贴图，球阵和 LTC 需要 Sphere 的 OBJ 与 MTL。额外模型可在 Assets 中加载。三份完整环境为 GraceCathedral、Indoor、Skybox。CornellBox 只有天空，PureSky 的 HDR 不作为六面图加载。
 
 - 教堂预设使用 `assets/cathedral/cathedral.obj`、同目录的 `cathedral.mtl` 和六张 PNG 贴图。
+- Sponza 预设使用 `assets/sponza (1)/sponza.obj`、同目录的 `sponza.mtl` 和 12 张颜色贴图。20 个材质中有 19 个引用贴图。模型署名见同目录的 `copyright.txt`。预设启用 UV 重复平铺，将粗糙度设为 0.72，用 Kd 接收漫反射 IBL。原始资产保持不变。
 - 资源从当前目录、注册的程序目录及上级目录查找。缺 Mary 会保留地面和太阳，缺环境分量会记录警告。
 - 模型、图片和烘焙数据沿用本地输入，未核实对外分发许可。代码和数据表的许可见 [ImGui](third_party/imgui/LICENSE.txt)、[stb](third_party/stb/LICENSE)、[LTC](third_party/ltc/LICENSE)。打包时保留 SDL2 与 GLM 上游许可，桌面构建在程序旁复制 `LTC-LICENSE.txt`。
 - 离线工具保留在 `tools/`。检查环境可用 `python tools/bake_ibl.py --check assets/cubemap/GraceCathedral`。球模型与 LTC 表不需要在应用启动时生成。
@@ -86,9 +87,17 @@ cmake --build --preset mingw64-release --target screenshot
 
 - **Shadow center** 设置世界空间参考点。**Ortho half size** 为正交投影的半宽和半高。**Near offset** 与 **Far offset** 是从参考点沿光线传播方向量出的有符号距离。改变光向会绕参考点转动阴影盒。
 - **Shadow size** 可选 512、1024 或 2048。默认宽度 4.2，1024 分辨率时每个纹素约覆盖 0.0041 个世界单位。相同分辨率下扩大范围会降低细节。添加灯光、增删模型和移动镜头均不会自动调整范围。
-- 静态场景复用平行光深度和 RSM。TAA 的两个直接阴影槽各自首次使用时绘制一次。灯表、网格、模型变换、投影开关或材质等改变时会更新。只移动相机或改变 TAA 抖动不需要重绘。局部光仍逐帧绘制。
+- 静态场景复用平行光深度和所选光源的 RSM。TAA 的两个直接阴影槽各自首次使用时绘制一次。灯表、RSM 来源、网格、模型变换、投影开关或材质等改变时会更新。只移动相机或改变 TAA 抖动不需要重绘。局部光的直接阴影仍逐帧绘制。
 
 ### RSM 全局光照
+
+在 **Scene → Preset → Sponza** 打开中庭。用 `--scene sponza` 启动时默认开启 RSM。编辑器从 GI 关闭的场景切入时也会开启 RSM，已选 SSDO 则保留。中庭使用 Skybox 和 8% 强度的 IBL。
+
+在 **Inspector → IBL intensity** 用 0 到 4 的对数滑杆调整漫反射和镜面环境光，也可按住 Ctrl 点击滑杆输入非负数。调到 0 仍保留天空、直射光和 GI 反弹，SSDO 的 **RGB visibility** 会自动切回 **Composite**。**Reset** 恢复当前场景的默认强度，切换预设也会使用新预设的默认值。没有可用的 IBL 数据时滑杆置灰。
+
+1. 保持相机不动，在 **Inspector → GI** 切换 **Off** 与 **RSM**。地面光斑和右侧柱身受到暖色直射光，观察两侧拱腹和柱脚暗面被反弹光照亮的程度。
+2. 选 **GI preview → Indirect only**，在 **RSM source** 切换 **Spot Light** 与 **Directional Light**，对比地面反射的暖光和左侧柱列附近的冷光。切回 **Composite**，两盏灯的直接光仍保留。
+3. 想单测聚光灯时，关闭平行光的 **Enabled**。选中聚光灯改变位置、方向、内外半角和射程，观察反弹范围。镜头转向拱顶，让地面光斑离开屏幕，可与 SSDO 对照。
 
 在 **Scene → Preset → Cathedral** 进入教堂，保持初始机位和平行光阴影不变。在 **Inspector → GI** 先选 **Off** 看左侧柱身上的直射光，再切到 **RSM** 看右侧柱列、拱顶和中间过道的暗部。用 **GI preview → Indirect only** 单独检查反弹光。用 `--environment off` 启动可排除环境光。
 
@@ -96,10 +105,11 @@ cmake --build --preset mingw64-release --target screenshot
 
 选择 **Character**，关掉环境光，在 **Inspector → GI** 切换 **Off**（默认）和 **RSM**。观察角色下巴、袖口和裙摆下方来自地面的补光，再看脚边地面上来自蓝色衣物的染色。**Mixed Lights** 中可保留红蓝局部灯作对照。
 
-- 只计算第一盏启用、有效且有正辐射贡献的平行光的一次漫反射。`Shadows` 只控制直接阴影。关闭这盏灯的 `Enabled` 才会切到下一盏有效平行光。没有主光时，RSM 合成与 Off 相同，Indirect only 为黑色。Spot、Point、LTC、IBL、自发光和镜面项均不参与 RSM 反弹。
-- 512² 反射阴影图与直接阴影共用中心和方向。每个面向外扩展一个采样半径（3.5 个世界单位），保留附近的反射面，包括镜头外的表面和不投射直接阴影的地面。需要更新时在直接阴影之后独立绘制。投影槽为 `2 × viewStride`，位于两帧直接阴影视图之后。两张 RGBA16F 分别保存漫反射通量密度与深度、世界法线与命中标记。
-- Opaque 和通过裁剪的 Mask 在半径 3.5 的光空间圆盘内取 32 个样本。相邻像素交错使用 25 组序列。合成时按物体编号、深度和法线做 5×5 滤波，再乘中心像素的漫反射率。金属能遮挡太阳，纯金属不贡献漫反射。Blend 只参与原有透明合成，溢出重绘时实体多画两像素边界供滤波使用。
-- 只测试太阳到反射面的遮挡。反射面和接收面之间有隔板时仍会漏光。过大的投影范围也会降低反射图对小物体的采样精度。
+- 每帧只计算一盏灯的一次漫反射。**Auto** 按灯表顺序选择第一盏启用、有效且有正辐射贡献的平行光或聚光灯。指定光源后关闭它，反弹消失。删除指定光源或切换预设时回到 Auto。没有可用光源时合成与 Off 相同，Indirect only 为黑色。Point、LTC、IBL、自发光和镜面项不参与 RSM 反弹。
+- **Shadows** 只控制直接阴影。需要更新时，在直接阴影之后独立绘制 512² 的反射阴影图，包含离屏表面和不投射直接阴影的地面。投影槽为 `2 × viewStride`，位于两帧直接阴影视图之后。两张 RGBA16F 分别保存漫反射通量密度与深度、世界法线与命中标记。
+- 平行光沿用正交阴影盒，各面向外扩展一个采样半径。聚光灯沿用灯位、方向、外锥半角、Shadow near 和 Range 构成的透视投影，按直接光的距离衰减与光锥过渡计算通量。记录线性轴向深度，沿纹素中心射线重建反射点。将采样面积乘以反射点与采样平面的深度比平方，再计入离轴余弦。光锥外的表面仍可能收到间接光。
+- Opaque 和通过裁剪的 Mask 在半径 3.5 的光空间圆盘内取 32 个样本。相邻像素交错使用 25 组序列。合成时按物体编号、深度和法线做 5×5 滤波，再乘中心像素的漫反射率。纯金属能挡光，漫反射贡献为零。Blend 只参与原有透明合成，溢出重绘时实体多画两像素边界供滤波使用。
+- 只测试光源到反射面的遮挡。反射面和接收面之间有隔板时仍会漏光。过大的投影范围也会降低反射图对小物体的采样精度。
 
 ### SSDO 全局光照
 
@@ -129,6 +139,10 @@ $exe = '.\build\mingw64-release\bin\SoftRender.exe'
 & $exe --help
 & $exe --headless --scene character --aa off --snapshot mary.ppm
 & $exe --scene character --environment off --gi on
+& $exe --scene sponza
+& $exe --scene sponza --ibl-intensity 0
+& $exe --scene sponza --gi off
+& $exe --headless --scene sponza --aa off --gi indirect --snapshot sponza-spot.ppm
 & $exe --scene cathedral --gi off
 & $exe --scene cathedral --gi on --gi-method ssdo
 & $exe --headless --scene cathedral --aa off --gi indirect --gi-method ssdo --ssdo-samples 32 --snapshot ssdo.ppm
@@ -144,10 +158,11 @@ $exe = '.\build\mingw64-release\bin\SoftRender.exe'
 | 参数 | 含义 |
 | --- | --- |
 | `--width`、`--height` | 内部尺寸，默认 1280×720。改变窗口大小只影响显示 |
-| `--scene` | `character`、`cathedral`、`iblgrid`、`ltc`、`lights` |
-| `--environment` | 六面图目录或 `off`。默认 GraceCathedral，LTC 和 Mixed Lights 默认关闭 |
+| `--scene` | `character`、`cathedral`、`sponza`、`iblgrid`、`ltc`、`lights` |
+| `--environment` | 六面图目录或 `off`。Sponza 默认 Skybox，LTC 和 Mixed Lights 默认关闭，其余默认 GraceCathedral |
 | `--ibl` | `full`、`diffuse`、`specular`、`off`。关闭 IBL 仍可显示天空 |
-| `--gi` | `off`（默认）、`on`（合成）、`indirect`（仅反弹）、`visibility`（SSDO 的 RGB 可见率） |
+| `--ibl-intensity` | 环境光强度倍数，非负浮点数。Sponza 默认 0.08，Cathedral 默认 0.15，其余默认 1。不会启用已关闭的 IBL |
+| `--gi` | `off`、`on`（合成）、`indirect`（仅反弹）、`visibility`（SSDO 的 RGB 可见率）。Sponza 默认 on，其余默认 off |
 | `--gi-method` | `rsm`（默认）、`ssdo`。单独指定算法不会开启 GI |
 | `--ssdo-samples` | `8`、`16`（默认）、`32` |
 | `--aa` | `taa`、`fxaa`、`off` |

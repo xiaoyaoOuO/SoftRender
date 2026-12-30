@@ -8,7 +8,11 @@ SoftRender 是一个交互式渲染器。主相机、平行光阴影和局部光
 
 平行光使用固定范围的 Shadow Map。选中 **Directional Light**，在 **Fixed shadow bounds** 勾选 **Show shadow bounds** 查看范围。移动、增删模型不会改变范围，框外仍受平行光照明。
 
-在 **Inspector → GI** 切换 **Off**（默认）、[RSM](VULKAN.md#rsm-全局光照) 和 [SSDO](VULKAN.md#ssdo-全局光照)。在 **GI preview** 选 **Indirect only** 单独查看反弹光。使用 SSDO 时，如有天空和漫反射 IBL，还可以选 **RGB visibility** 查看方向性遮蔽。
+在 **Inspector → GI** 切换 **Off**、[RSM](VULKAN.md#rsm-全局光照) 和 [SSDO](VULKAN.md#ssdo-全局光照)。在 **GI preview** 选 **Indirect only** 单独查看反弹光。使用 SSDO 时，如有天空和漫反射 IBL，还可以选 **RGB visibility** 查看方向性遮蔽。
+
+在 **Scene → Preset → Sponza** 打开中庭，或运行 `.\build\mingw64-release\bin\SoftRender.exe --scene sponza`。默认使用暖色聚光灯生成 RSM。先关闭 GI 看地面光斑，再打开 RSM 看两侧拱腹。在 **RSM source** 切换 **Spot Light** 和 **Directional Light**，可在保持直射光不变的情况下比较暖色与冷色反弹。
+
+在 **Inspector → IBL intensity** 调整环境光强度。调到 0 会保留天空背景，方便观察直射光和反弹光。点 **Reset** 恢复当前预设值，Sponza 默认为 0.08。也可用 `--ibl-intensity 0` 启动。
 
 在 **Scene → Preset → Cathedral** 打开教堂。先看右侧背光的石柱和中间过道，再靠近左侧柱脚，转动相机让亮面出屏，对比地面反弹光的变化。
 
@@ -31,7 +35,7 @@ SoftRender 是一个交互式渲染器。主相机、平行光阴影和局部光
 
 Windows 与 Android（arm64）共用顶点、片元和计算着色器。Windows 已完成构建与离屏回归，Android 真机验证尚未完成。
 
-- **渲染能力。** 提供五组预设、OBJ/MTL 与贴图、PBR 直接光、平行光阴影、天空盒与 IBL、LTC 矩形面光源、Opaque / Mask / Blend 和三种抗锯齿设置。半透明表面保留逐像素排序，其他透明近似方法仅用于文献讨论。
+- **渲染能力。** 提供六组预设、OBJ/MTL 与贴图、PBR 直接光、平行光阴影、天空盒与 IBL、LTC 矩形面光源、Opaque / Mask / Blend 和三种抗锯齿设置。半透明表面保留逐像素排序，其他透明近似方法仅用于文献讨论。
 - **平台支持。** 桌面保留现有编辑器、命令行、无窗口渲染、首帧 PPM 快照和离线工具。移动端适配触控、离线启动和后台恢复。
 - **工程验证。** 3 组预设、3 种抗锯齿设置和 4 种 IBL 设置组成 36 组基础配置。24 组回归用例按适用平台执行，移动端单独记录真机结果。
 - **构建与交付。** 计划提供 Windows 程序、Android 安装包、构建说明和资产与许可清单。旧 CPU 渲染器已归档到 Git 历史分支。当前程序在设备能力不足时会报错。
@@ -81,7 +85,7 @@ cmake --build --preset mingw64-release --target run
 
 ### 场景编辑器
 
-- 左侧 **Scene** 可切换 Character、Cathedral、Mixed Lights、IBL Grid、LTC Area Light 五组预设。从列表选择物体或光源，在右侧编辑。使用 **Unload Object** 卸载物体，使用 **+ Light** 或 **Remove Light** 添加或移除灯光。
+- 左侧 **Scene** 可切换 Character、Cathedral、Sponza、Mixed Lights、IBL Grid、LTC Area Light 六组预设。从列表选择物体或光源，在右侧编辑。使用 **Unload Object** 卸载物体，使用 **+ Light** 或 **Remove Light** 添加或移除灯光。
 - 左侧 **Assets** 递归识别 `assets/` 里的 OBJ 和具备六张天空盒 JPEG 的目录。`Refresh` 重新扫描，**Load Object** 在后台读取所选 OBJ，并将新实例放到当前相机前方。**Skybox** 同时切换画面背景及其 IBL 数据，**Off** 关闭两者。
 - 右侧 **Inspector** 可调位置、欧拉角、缩放和物体实际引用的各组材质。选中矩形灯后可调宽高、朝向、颜色与强度。**Anti-aliasing** 可切换 TAA、FXAA 或 Off。
 - 右侧 **Render Threads** 显示实际线程数和当前模式。勾选 **Auto**，或取消勾选并输入正整数，再点 **Apply Threads**。设置从下一批渲染任务起生效，仅作用于本次运行。切换失败时会显示错误和实际生效值。

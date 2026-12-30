@@ -20,3 +20,10 @@ vec4 perspectiveClip(ShadowMap m, vec3 rel)
     float z = dot(m.direction.xyz, rel);
     return vec4(projectShadow(m, rel) / m.direction.w, z*m.quantize.x + m.quantize.y, z);
 }
+
+// 纹素中心对应的射线，沿光轴的分量为 1，乘线性深度得到相对灯心的坐标。
+vec3 perspectiveRay(ShadowMap m, vec2 pixel)
+{
+    vec2 xy = (pixel * (2.0 / float(m.size)) - 1.0) * m.direction.w;
+    return m.direction.xyz + xy.x * m.xAxis.xyz + xy.y * m.yAxis.xyz;
+}

@@ -428,15 +428,36 @@ fs::path ResolveExistingPath(const fs::path& input, fs::file_type type = fs::fil
 fs::path ResolveTexturePath(const fs::path& objPath, const std::string& declaredPath)
 {
     std::error_code errorCode;
-    if (!declaredPath.empty())
+    const auto path = PathFromUtf8(declaredPath);
+    const auto relativeToObject = objPath.parent_path() / path;
+    if (fs::is_regular_file(relativeToObject, errorCode))
     {
-        const fs::path relativeToObject = objPath.parent_path() / PathFromUtf8(declaredPath);
-        if (fs::is_regular_file(relativeToObject, errorCode))
+        return relativeToObject.lexically_normal();
+    }
+    const auto resolved = ResolveExistingPath(path);
+    if (!resolved.empty() || path.empty() || path.has_parent_path())
+    {
+        return resolved;
+    }
+
+    // Sponza 的 MTL 写作 SP_LUK.JPG，实际文件为 sp_luk.JPG。区分大小写的文件系统上，
+    // 精确查找失败后只在模型同目录匹配文件名，多个同名候选不做猜测。
+    fs::path match;
+    const auto sameCaseFolded = [](unsigned char a, unsigned char b) { return std::tolower(a) == std::tolower(b); };
+    for (fs::directory_iterator it(objPath.parent_path(), errorCode), end; it != end; it.increment(errorCode))
+    {
+        const auto name = PathText(it->path().filename());
+        if (std::equal(name.begin(), name.end(), declaredPath.begin(), declaredPath.end(), sameCaseFolded) &&
+            it->is_regular_file(errorCode))
         {
-            return relativeToObject.lexically_normal();
+            if (!match.empty())
+            {
+                return {};
+            }
+            match = it->path();
         }
     }
-    return ResolveExistingPath(PathFromUtf8(declaredPath));
+    return match;
 }
 
 } // 命名空间

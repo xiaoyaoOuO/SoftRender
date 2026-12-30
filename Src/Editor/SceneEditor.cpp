@@ -38,9 +38,10 @@ struct ScenePreset
     const char* label;
 };
 
-constexpr std::array<ScenePreset, 5> ScenePresets{{
+constexpr std::array<ScenePreset, 6> ScenePresets{{
     {SceneKind::Character, "Character"},
     {SceneKind::Cathedral, "Cathedral"},
+    {SceneKind::Sponza, "Sponza"},
     {SceneKind::Lights, "Mixed Lights"},
     {SceneKind::IblGrid, "IBL Grid"},
     {SceneKind::Ltc, "LTC Area Light"},
@@ -628,7 +629,29 @@ void SceneEditor::Draw(World& world, std::uint64_t frameTexture, int renderWidth
     {
         world.SetGiMode(static_cast<GiMode>(giMode));
     }
-    ImGui::SetItemTooltip("RSM bounces the main directional light. SSDO uses visible surfaces and directional occlusion.");
+    ImGui::SetItemTooltip("RSM bounces one directional or spot light. SSDO uses visible surfaces and directional occlusion.");
+    if (world.GetGiMode() == GiMode::Rsm)
+    {
+        const auto& lights = world.GetLights();
+        const auto source = world.GetRsmSource();
+        const std::string name = source < lights.size() ? LightLabel(lights, source) : "Auto";
+        if (ImGui::BeginCombo("RSM source", name.c_str()))
+        {
+            if (ImGui::Selectable("Auto", source == UINT32_MAX))
+            {
+                world.SetRsmSource(UINT32_MAX);
+            }
+            for (std::uint32_t i = 0; i < lights.size(); ++i)
+            {
+                if (lights[i].SupportsRsm() && ImGui::Selectable(LightLabel(lights, i).c_str(), source == i))
+                {
+                    world.SetRsmSource(i);
+                }
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::SetItemTooltip("Auto uses the first active directional or spot light. A disabled selection gives no bounce.");
+    }
     if (world.GetGiMode() != GiMode::Off)
     {
         int preview = static_cast<int>(world.GetGiPreview());
@@ -639,6 +662,27 @@ void SceneEditor::Draw(World& world, std::uint64_t frameTexture, int renderWidth
             world.SetGiPreview(static_cast<GiPreview>(preview));
         }
         ImGui::SetItemTooltip("RGB visibility requires SSDO, sky and diffuse IBL. White means fully visible.");
+    }
+    const bool hasIbl = world.HasIbl();
+    ImGui::BeginDisabled(!hasIbl);
+    ImGui::TextColored(Muted, "IBL intensity");
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Reset##ibl"))
+    {
+        world.SetIblIntensity(std::nullopt);
+    }
+    float intensity = world.GetIblIntensity();
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    if (ImGui::SliderFloat("##ibl-intensity", &intensity, 0.f, 4.f, "%.3f", ImGuiSliderFlags_Logarithmic))
+    {
+        world.SetIblIntensity(intensity);
+    }
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_ForTooltip))
+    {
+        ImGui::SetTooltip("%s", hasIbl ?
+            "Scales diffuse and specular environment lighting. Zero keeps the sky visible. Ctrl+click to type a value." :
+            "Select a skybox with IBL data in Assets and enable IBL at startup.");
     }
     DrawInspector(world);
     ImGui::EndChild();
@@ -663,14 +707,15 @@ void SceneEditor::Draw(World& world, std::uint64_t frameTexture, int renderWidth
 
 void SceneEditor::SelectInitialItem(const World& world)
 {
-    SelectObject(nullptr);
-    if (!world.GetObjects().empty())
-    {
-        SelectObject(world.GetObjects().front().object);
-    }
-    else if (!world.GetLights().empty())
+    // 中庭默认选中聚光灯，方便调整光锥，也避免模型的移动手柄遮挡地面光斑。
+    const auto& objects = world.GetObjects();
+    if (!world.GetLights().empty() && (world.GetSceneKind() == SceneKind::Sponza || objects.empty()))
     {
         SelectLight(0);
+    }
+    else
+    {
+        SelectObject(objects.empty() ? nullptr : objects.front().object);
     }
 }
 
@@ -1003,10 +1048,12 @@ void SceneEditor::DrawLightInspector(World& world, std::size_t lightIndex)
             Label("Outer half angle (deg)");
             changed |= ImGui::DragFloat("##outer", &light.outerDegrees, 0.1f, light.innerDegrees + 0.1f, 89.9f, "%.1f", clamp);
         }
-        ImGui::BeginDisabled(!light.shadows);
+        ImGui::BeginDisabled(!light.shadows && type != LightType::Spot);
         Label("Shadow near");
         changed |= ImGui::DragFloat("##near", &light.shadowNear, 0.005f, 0.001f, light.range - 0.001f, "%.3f", clamp);
-        ImGui::SetItemTooltip("Casters before the near plane are clipped. Direct lighting is unaffected.");
+        ImGui::SetItemTooltip("The near plane clips shadow casters and spot RSM surfaces.");
+        ImGui::EndDisabled();
+        ImGui::BeginDisabled(!light.shadows);
         changed |= EditShadowSize(light);
         ImGui::EndDisabled();
     }

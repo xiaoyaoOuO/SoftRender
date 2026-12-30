@@ -203,7 +203,7 @@ ShadowMapData MakeView(const Light& light, Word face, Word size, Word offset)
 }
 
 bool LightingData::UpdateLights(std::span<const Light> lights, float iblIntensity,
-                                Word maxBufferBytes, Word maxSide)
+                                Word maxBufferBytes, Word maxSide, Word rsmSource)
 {
     if (maxBufferBytes < 16 || lights.size() > (maxBufferBytes - 16ull) / sizeof(LightData))
     {
@@ -213,7 +213,7 @@ bool LightingData::UpdateLights(std::span<const Light> lights, float iblIntensit
     dst.clear();
     views.clear();
     shadowPixels = 0;
-    mainDirectional = UINT32_MAX;
+    rsmLight = UINT32_MAX;
     const bool hasArea = std::any_of(lights.begin(), lights.end(), [](const Light& l) {
         return l.enabled && l.getType() == LightType::RectArea;
     });
@@ -250,12 +250,14 @@ bool LightingData::UpdateLights(std::span<const Light> lights, float iblIntensit
             data.halfV = glm::vec4(rect.w, 0);
         }
         const bool active = data.enabled && glm::any(glm::greaterThan(glm::vec3(data.radiance), glm::vec3(0)));
-        // 主光反弹独立于直接阴影开关，也不占用局部光的视图。
-        if (active && light.getType() == LightType::Directional && mainDirectional == UINT32_MAX)
+        // 直接阴影开关和分辨率不影响 RSM。指定光源关闭时不替换为其他灯。
+        if (active && light.SupportsRsm() && rsmLight == UINT32_MAX &&
+            (rsmSource == UINT32_MAX || rsmSource == index))
         {
-            mainDirectional = index;
-            // 多留一个采样半径，阴影盒边缘也能采到附近的反射面。
-            rsmMap = DirectionalMap(light, RSM_SIZE, 0, RSM_RADIUS);
+            rsmLight = index;
+            // 正交盒多留一个采样半径，聚光灯则复用直接阴影的完整透视光锥。
+            rsmMap = light.getType() == LightType::Spot ? MakeView(light, 0, RSM_SIZE, 0) :
+                                                        DirectionalMap(light, RSM_SIZE, 0, RSM_RADIUS);
         }
         if (active && light.getType() != LightType::RectArea && light.shadows)
         {
@@ -346,7 +348,7 @@ void LightingData::Build(std::span<const Material* const> materials, const Envir
         Append(materialBuffer, MaterialData{
             {m.GetDiffuse(), m.GetRoughness()}, {m.GetAmbient(), m.GetMetallic()},
             {m.GetEmissive(), m.GetOpacity()}, textureOffsets[2 * i], textureOffsets[2 * i + 1],
-            static_cast<Word>(m.GetAlphaMode()), m.GetAlphaCutoff()});
+            static_cast<Word>(m.GetAlphaMode()) | (m.RepeatsUv() ? 4u : 0u), m.GetAlphaCutoff()});
     }
 
     const auto revision = environment ? environment->Revision() : 0;

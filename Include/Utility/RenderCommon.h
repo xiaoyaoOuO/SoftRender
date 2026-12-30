@@ -23,6 +23,7 @@ namespace RenderCommon
         // 要加载的模型（相对 assets 目录的路径，ObjLoader 会在多个搜索根下查找）。
         inline constexpr const char* MARY_MODEL_PATH = "assets/mary/mary.obj";
         inline constexpr const char* CATHEDRAL_MODEL_PATH = "assets/cathedral/cathedral.obj";
+        inline constexpr const char* SPONZA_MODEL_PATH = "assets/sponza (1)/sponza.obj";
         inline constexpr const char* SPHERE_MODEL_PATH = "assets/sphere/sphere.obj";
         // 角色位置：放在场景正中间（x = 0，相机正前方 z = -5.2，画面水平居中）。
         // y = -1.704 让模型脚底（模型空间 y ≈ 0）落在 y ≈ -1.70 的地面上。
@@ -141,9 +142,8 @@ namespace RenderCommon
         return true;
     }
 
-    // 解析 --time 的取值：必须是完整的非负十进制浮点数（允许小数/科学计数法），
-    // 拒绝缺省、尾部垃圾、负数、inf/nan 和溢出。
-    inline bool ParseTimeSeconds(const char* text, float* seconds)
+    // 时间和环境光强度都要求完整的非负浮点数，拒绝缺省、尾部垃圾、inf/nan 和溢出。
+    inline bool ParseNonNegativeFloat(const char* text, float* result)
     {
         if (text == nullptr || text[0] == '\0')
         {
@@ -158,7 +158,7 @@ namespace RenderCommon
             return false;
         }
 
-        *seconds = value;
+        *result = value;
         return true;
     }
 }// namespace RenderCommon

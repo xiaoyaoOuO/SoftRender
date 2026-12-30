@@ -21,6 +21,11 @@ constexpr auto shaderStages = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE
                               VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
 constexpr auto shaderAccess = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
 
+glm::vec4 ShadowSource(const Light& light)
+{
+    return light.IsLocal() ? glm::vec4(glm::vec3(light.GetPosition()), 1) : glm::vec4(light.getDirection(), 0);
+}
+
 void Barrier(VkCommandBuffer cmd, VkPipelineStageFlags src, VkAccessFlags writes,
              VkPipelineStageFlags dst, VkAccessFlags reads)
 {
@@ -159,7 +164,7 @@ struct VulkanRenderer::State
             throw std::length_error("Invalid framebuffer size or Vulkan device limit exceeded");
         }
         const bool lightsChanged = lighting.UpdateLights(frame.lights, frame.iblIntensity,
-            limits.maxStorageBufferRange, std::min(maxWidth, maxHeight));
+            limits.maxStorageBufferRange, std::min(maxWidth, maxHeight), frame.rsmSource);
         if (lightsChanged)
         {
             // 即使灯数相同，换序、换类型或重新分配视图也不能继续使用旧的深度。
@@ -169,9 +174,9 @@ struct VulkanRenderer::State
         {
             hasDiffuseSurface = HasDiffuseSurface(frame);
         }
-        const bool useRsm = frame.gi == GiMode::Rsm && hasDiffuseSurface && lighting.mainDirectional != UINT32_MAX;
+        const bool useRsm = frame.gi == GiMode::Rsm && hasDiffuseSurface && lighting.rsmLight != UINT32_MAX;
         const bool useSsdo = frame.gi == GiMode::Ssdo;
-        const auto giLight = useRsm ? lighting.mainDirectional : UINT32_MAX;
+        const auto giLight = useRsm ? lighting.rsmLight : UINT32_MAX;
         const bool giChanged = data.header.giLight != giLight;
         data.Update(frame, giLight);
         // 框内外都不跟随相机。变换也可能在不重置 TAA 历史的情况下更新。
@@ -250,9 +255,7 @@ struct VulkanRenderer::State
                 continue;
             }
             const auto offset = h.shadowSlot * lighting.shadowPixels + view.map.offset;
-            const auto source = light.IsLocal() ? glm::vec4(glm::vec3(light.GetPosition()), 1) :
-                                                  glm::vec4(light.getDirection(), 0);
-            pipelines.SetShadow(cmd, {source, h.shadowSlot * stride + i});
+            pipelines.SetShadow(cmd, {ShadowSource(light), h.shadowSlot * stride + i});
             graphics.DrawShadow(cmd, 3 * h.faceCount, buffers[Depths].handle, offset * sizeof(uint16_t), view.map.size);
         }
         directionalValid[h.shadowSlot] = true;
@@ -263,7 +266,7 @@ struct VulkanRenderer::State
         const auto& h = data.header;
         if (h.giLight != UINT32_MAX && !rsmValid)
         {
-            pipelines.SetShadow(cmd, {glm::vec4(frame.lights[h.giLight].getDirection(), 0), h.rsmView});
+            pipelines.SetShadow(cmd, {ShadowSource(frame.lights[h.giLight]), h.rsmView});
             graphics.DrawRsm(cmd, 3 * h.faceCount);
             rsmValid = true;
         }

@@ -20,3 +20,15 @@ layout(std430, binding = 5) readonly buffer Lights
     uint viewStride, lightPadding;
     LightData lights[];
 };
+
+// 直接光与反射阴影图使用相同的距离衰减、射程和光锥过渡。
+float localAttenuation(LightData light, float d2, float cosTheta)
+{
+    float t = d2 / (light.range * light.range);
+    float attenuation = max(1.0 - t*t, 0.0) / max(d2, 1e-4);
+    if (light.type == 2u)
+    {
+        attenuation *= smoothstep(light.outerCos, light.innerCos, cosTheta);
+    }
+    return attenuation;
+}

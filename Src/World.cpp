@@ -79,15 +79,22 @@ void World::Initialize(const WorldSettings& settings, float aspectRatio)
     camera.SetAspectRatio(aspectRatio);
     environment.reset();
     environmentDirectory = "off";
-    const auto requested = PathFromUtf8(settings.environmentDirectory);
-    defaultEnvironmentDirectory = requested == "off" ? PathFromUtf8(WorldSettings{}.environmentDirectory) : requested;
-    std::string details;
-    LoadEnvironment(requested, false, details);
-    if (environment)
+    defaultEnvironmentDirectory = "assets/cubemap/GraceCathedral";
+    if (settings.environmentDirectory.empty())
     {
-        defaultEnvironmentDirectory = environmentDirectory;
+        LoadPresetEnvironment();
+    }
+    else
+    {
+        std::string details;
+        LoadEnvironment(PathFromUtf8(settings.environmentDirectory), false, details);
+        if (environment)
+        {
+            defaultEnvironmentDirectory = environmentDirectory;
+        }
     }
     BuildScene();
+    SetIblIntensity(settings.iblIntensity);
     SetGiPreview(settings.giPreview);
     if (settings.giPreview == GiPreview::Visibility && giPreview != GiPreview::Visibility)
     {
@@ -105,9 +112,10 @@ FrameInput World::BuildFrameInput(std::uint32_t width, std::uint32_t height) con
     frame.cameraPosition = camera.GetPosition();
     frame.lights = lights;
     frame.environment = environment.get();
-    frame.iblIntensity = lightConfig.IblIntensity;
+    frame.iblIntensity = GetIblIntensity();
     frame.aa = antiAliasing;
     frame.gi = gi;
+    frame.rsmSource = rsmSource;
     frame.giPreview = giPreview;
     frame.ssdoSamples = ssdoSamples;
     frame.resetHistory = resetHistory;
@@ -172,27 +180,38 @@ bool World::SwitchSkybox(const std::filesystem::path& directory, std::string& de
     return true;
 }
 
+void World::LoadPresetEnvironment()
+{
+    std::string details;
+    if (sceneKind == SceneKind::Sponza)
+    {
+        LoadEnvironment("assets/cubemap/Skybox", false, details);
+    }
+    else if (sceneKind == SceneKind::Ltc || sceneKind == SceneKind::Lights)
+    {
+        LoadEnvironment("off", false, details);
+    }
+    else if (environmentDirectory != defaultEnvironmentDirectory &&
+             LoadEnvironment(defaultEnvironmentDirectory, false, details))
+    {
+        defaultEnvironmentDirectory = environmentDirectory;
+    }
+}
+
 void World::SwitchScene(SceneKind kind)
 {
     sceneKind = kind;
-    std::string details;
-    if (kind == SceneKind::Ltc || kind == SceneKind::Lights)
-    {
-        if (environmentDirectory != "off")
-        {
-            LoadEnvironment("off", false, details);
-        }
-    }
-    else if (environmentDirectory == "off")
-    {
-        LoadEnvironment(defaultEnvironmentDirectory, false, details);
-    }
+    LoadPresetEnvironment();
 
     const float aspectRatio = camera.GetAspectRatio();
     camera = Camera();
     camera.SetAspectRatio(aspectRatio);
 
     BuildScene();
+    if (kind == SceneKind::Sponza && gi == GiMode::Off)
+    {
+        SetGiMode(GiMode::Rsm);
+    }
     SetGiPreview(giPreview);
 }
 
@@ -215,10 +234,39 @@ void World::SetGiMode(GiMode mode)
     }
 }
 
+void World::SetRsmSource(std::uint32_t index)
+{
+    if (index != rsmSource && (index == UINT32_MAX || (index < lights.size() && lights[index].SupportsRsm())))
+    {
+        rsmSource = index;
+        InvalidateTemporalHistory();
+    }
+}
+
+bool World::HasIbl() const
+{
+    return environment && environment->HasIbl();
+}
+
+void World::SetIblIntensity(std::optional<float> intensity)
+{
+    if (intensity && (!std::isfinite(*intensity) || *intensity < 0.f))
+    {
+        return;
+    }
+    if (iblIntensityOverride != intensity)
+    {
+        iblIntensityOverride = intensity;
+        // 强度归零后 SSDO 不再计算天空可见率，回到合成预览。
+        SetGiPreview(giPreview);
+        InvalidateTemporalHistory();
+    }
+}
+
 bool World::CanPreviewVisibility() const
 {
     return gi == GiMode::Ssdo && environment && environment->HasSky() &&
-           environment->HasDiffuseIbl() && lightConfig.IblIntensity > 0.0f;
+           environment->HasDiffuseIbl() && GetIblIntensity() > 0.0f;
 }
 
 void World::SetGiPreview(GiPreview preview)
@@ -261,8 +309,15 @@ void World::BuildScene()
     InvalidateMeshes();
     objects.clear();
     lights.clear();
+    rsmSource = UINT32_MAX;
     lightConfig = {};
+    iblIntensityOverride.reset();
 
+    if (sceneKind == SceneKind::Sponza)
+    {
+        BuildSponzaScene();
+        return;
+    }
     if (sceneKind == SceneKind::Cathedral)
     {
         BuildCathedralScene();
@@ -361,6 +416,52 @@ void World::BuildCathedralScene()
     sun.shadowMaxZ = scale * 64.f;
     sun.shadowSize = 2048;
     LogMaterialSummary(model->GetMesh(), "Cathedral");
+}
+
+void World::BuildSponzaScene()
+{
+    auto model = std::make_shared<Model>();
+    std::string error;
+    if (!model->Load(WorldConfig::SPONZA_MODEL_PATH, &error))
+    {
+        std::cerr << "World: failed to load Sponza '" << WorldConfig::SPONZA_MODEL_PATH << "': " << error << '\n';
+        return;
+    }
+    // 这版中庭的石板和墙面用跨越多个整数区间的 UV 平铺。原材质大多将 Ka 设为黑色，
+    // 预设用 Kd 接收少量天空光，使侧廊仍可辨认，也方便切换到 SSDO 看遮蔽。
+    for (const auto& material : model->GetMesh().materials)
+    {
+        material->SetRepeatUv(true);
+        material->SetAmbient(material->GetDiffuse());
+        material->SetRoughness(0.72f);
+    }
+    objects.push_back({"Sponza", model});
+    camera = Camera({8.3f, 1.48f, 1.1f}, {10.5f, 82.f, 0}, 64.f, camera.GetAspectRatio(), 0.05f, 80.f);
+    lightConfig.IblIntensity = 0.08f;
+
+    // 沿中庭长轴看向柱脚。暖色聚光灯排在首位，自动模式用它生成反射阴影图。
+    AddLight(LightType::Spot);
+    Light& spot = lights.back();
+    spot.SetPosition({3.6f, 5.9f, 0.3f, 1});
+    spot.SetDirection({-2.8f, -5.8f, -1.4f});
+    spot.setColor(Color(glm::vec3(1.f, 0.55f, 0.245f)));
+    spot.setIntensity(370.f);
+    spot.range = 13.f;
+    spot.innerDegrees = 18.f;
+    spot.outerDegrees = 38.f;
+
+    // 冷色天光从天井照入，切换 RSM 来源时保留两盏灯的直接光。
+    AddLight(LightType::Directional);
+    Light& sun = lights.back();
+    sun.SetDirection({-0.56f, -1.f, 0.205f});
+    sun.setColor(Color(glm::vec3(0.40f, 0.68f, 1.f)));
+    sun.setIntensity(4.f);
+    sun.shadowCenter = {0.f, 7.f, 0.f};
+    sun.shadowHalfSize = 21.f;
+    sun.shadowMinZ = -20.f;
+    sun.shadowMaxZ = 20.f;
+    sun.shadowSize = 2048;
+    LogMaterialSummary(model->GetMesh(), "Sponza");
 }
 
 // IBL 展示场景：一颗颗同样的镜面球从左到右粗糙度由 0 递增到 1。
@@ -503,6 +604,10 @@ void World::UpdateLight(std::size_t index, const Light& light)
         return;
     }
     old = light;
+    if (rsmSource == index && !light.SupportsRsm())
+    {
+        rsmSource = UINT32_MAX;
+    }
     InvalidateTemporalHistory();
 }
 
@@ -513,6 +618,14 @@ void World::RemoveLight(std::size_t index)
         return;
     }
     lights.erase(lights.begin() + static_cast<std::ptrdiff_t>(index));
+    if (rsmSource == index)
+    {
+        rsmSource = UINT32_MAX;
+    }
+    else if (rsmSource != UINT32_MAX && rsmSource > index)
+    {
+        --rsmSource;
+    }
     InvalidateTemporalHistory();
 }
 

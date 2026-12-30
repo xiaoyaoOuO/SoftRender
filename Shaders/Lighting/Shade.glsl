@@ -38,13 +38,7 @@ vec3 directLighting(vec3 position, vec3 n, vec3 v, vec3 base, float roughness, f
                 continue;
             }
             l = toLight * inversesqrt(d2);
-            float t = d2 / range2;
-            float attenuation = max(1.0 - t*t, 0.0) / max(d2, 1e-4);
-            if (light.type == 2u)
-            {
-                attenuation *= smoothstep(light.outerCos, light.innerCos, dot(light.direction.xyz, -l));
-            }
-            radiance *= attenuation;
+            radiance *= localAttenuation(light, d2, dot(light.direction.xyz, -l));
         }
         float nl = dot(n, l);
         if (!(nl > 0.0) || !any(greaterThan(radiance, vec3(0))))

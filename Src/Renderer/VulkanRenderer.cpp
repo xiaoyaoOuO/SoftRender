@@ -187,7 +187,9 @@ struct VulkanRenderer::State
         h.rsmView = useRsm ? 2 * stride : UINT32_MAX;
         h.hasBlend = lighting.hasBlend && h.faceCount != 0;
         Upload(cmd, Frame, std::as_bytes(std::span(&h, 1)), std::as_bytes(std::span(data.instances)));
+        // 延迟光照先写线性 RGB 与材质标记，Resolve 原位替换为 AA 所需的 Pixel。
         Resize(Scene, 16 * pixels);
+        Resize(GiSources, useSsdo ? 16 * pixels : useRsm ? 8 * pixels : 0);
         Resize(Output, 8 * pixels); // 前半为输出，后半缓存无抖动天空。
         const auto historyBytes = frame.aa == AntiAliasingMode::Taa ? 32 * pixels : 0;
         Resize(PreviousHistory, historyBytes);
@@ -227,9 +229,9 @@ struct VulkanRenderer::State
         {
             writeMap(h.rsmView, lighting.rsmMap);
         }
-        graphics.Resize(cmd, {h.width, h.height}, maxSide, useRsm, useSsdo);
-        pipelines.Update(buffers, h.shadowSlot != 0, graphics.RadianceDepth(), graphics.SurfaceChange(),
-                         graphics.RsmFlux(), graphics.RsmNormal(), graphics.DiffuseIbl());
+        graphics.Resize(cmd, {h.width, h.height}, maxSide, useRsm);
+        pipelines.Update(buffers, h.shadowSlot != 0, graphics.Surface(),
+                         graphics.RsmFlux(), graphics.RsmNormal(), graphics.SampledColor());
         pipelines.Bind(cmd);
         Barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                 VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT, shaderStages, shaderAccess);
@@ -300,11 +302,18 @@ struct VulkanRenderer::State
             vkCmdFillBuffer(cmd, buffers[Coverage].handle, CounterOffset, VK_WHOLE_SIZE, 0);
         }
         Barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
-                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, shaderAccess);
+                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, shaderAccess);
         graphics.DrawScene(cmd, 3 * h.faceCount, h.hasBlend, h.giLight != UINT32_MAX, region);
-        // 渲染通道的外部依赖已使相机附件可读。只在首次全屏绘制后计算，子分区共用这份结果。
-        if (h.giMode == static_cast<uint32_t>(GiMode::Ssdo) &&
-            region.extent.width == h.width && region.extent.height == h.height)
+        // 首次绘制覆盖全屏。透明链表溢出时，子区重绘几何与透明片元，复用主光照和 GI 样本。
+        const bool full = region.extent.width == h.width && region.extent.height == h.height;
+        if (full)
+        {
+            pipelines.Dispatch(cmd, Pass::Deferred, (h.width + PIXEL_GROUP - 1) / PIXEL_GROUP,
+                               (h.height + PIXEL_GROUP - 1) / PIXEL_GROUP);
+            Barrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, shaderAccess);
+        }
+        if (full && h.giMode == static_cast<uint32_t>(GiMode::Ssdo))
         {
             for (Pass pass : {Pass::Ssdo, Pass::SsdoFilter})
             {

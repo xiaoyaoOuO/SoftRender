@@ -1,0 +1,60 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "Common/Frame.glsl"
+#include "Common/Material.glsl"
+#include "GBuffer.glsl"
+#define DEFERRED_PASS
+#include "Shade.glsl"
+#include "Indirect.glsl"
+
+layout(local_size_x = PIXEL_GROUP, local_size_y = PIXEL_GROUP) in;
+layout(binding = 19) uniform sampler2D sampledColor;
+
+uvec2 packRgb(vec3 rgb)
+{
+    vec3 value = clamp(rgb, 0.0, 65504.0);
+    return uvec2(packHalf2x16(value.rg), packHalf2x16(vec2(value.b, 0)));
+}
+
+void main()
+{
+    ivec2 xy = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(uvec2(xy), uvec2(width, height))))
+    {
+        return;
+    }
+    uint index = uint(xy.y) * width + uint(xy.x);
+    uvec4 hit = texelFetch(surface, xy, 0);
+    if (hit.x == 0u)
+    {
+        return;
+    }
+    vec4 color = texelFetch(sampledColor, xy, 0);
+    vec3 n = vec3(unpackSnorm2x16(hit.w), color.a);
+    n = dot(n,n) > 0.0 ? normalize(n) : vec3(0);
+    vec3 position = reconstruct(xy, uintBitsToFloat(hit.z)).xyz;
+    uint change;
+    vec3 diffuse, source, ambient;
+    vec3 rgb = shade(hit.y, position, n, color.rgb, change, diffuse, source, ambient);
+    bool ssdo = giMode == 2u;
+    if (ssdo || giLight < lightCount)
+    {
+        // SSDO 中纯金属仍能遮挡，黑色基底上的发光纹理也必须保留。
+        uvec2 data = uvec2(0);
+        if (dot(n,n) > 0.0 && (ssdo || any(greaterThan(diffuse, vec3(0)))))
+        {
+            change |= packUnorm4x8(vec4(0, sqrt(diffuse)));
+            // SSDO 的轴对齐法线需精确表示零分量，RSM 保留原来的 32 级映射。
+            uvec3 guide = ssdo ? uvec3(round(n * 15.0) + 15.0) : uvec3(round((n * 0.5 + 0.5) * 31.0));
+            data = packRgb(ssdo ? source : indirectDiffuse(xy, position, n));
+            data.y |= 0x80000000u | (guide.x << 16) | (guide.y << 21) | (guide.z << 26);
+        }
+        sources[index] = data;
+        if (ssdo)
+        {
+            sources[width * height + index] = packRgb(ambient);
+        }
+    }
+    // RSM 预览只用反弹光，SSDO 预览仍需上面的直接漫反射和自发光。
+    scene[index] = uvec4(floatBitsToUint(indirectOnly != 0u ? vec3(0) : rgb), change);
+}

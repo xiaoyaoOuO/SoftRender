@@ -155,7 +155,7 @@ vec3 areaLighting(vec3 position, vec3 n, vec3 v, vec3 base, float roughness, flo
         }
         float winding = side > 0.0 ? -1.0 : 1.0;
         float jd = metallic == 1.0 ? 0.0 : cosineIntegral(p, count, winding);
-#ifdef SSDO_PASS
+#ifdef DEFERRED_PASS
         source += light.radiance.rgb * (diffuse * jd);
 #endif
 

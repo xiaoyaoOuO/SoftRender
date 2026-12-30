@@ -16,7 +16,7 @@ gradle assembleDebug
 Get-ChildItem build/outputs/apk/debug/*.apk
 ```
 
-调试 APK 面向 Android 9 起的 arm64-v8a 设备。设备需支持 Vulkan 1.1、同一队列上的 Graphics/Compute/Present、`fragmentStoresAndAtomics` 和计算阶段及描述符集至少 15 个存储缓冲。颜色与深度附件要求见 [Vulkan 设备要求](../../VULKAN.md#设备要求)。构建成功后还需在目标设备上检查 Vulkan 能力和实际显存占用。
+调试 APK 面向 Android 9 起的 arm64-v8a 设备。设备需支持 Vulkan 1.1、同一队列上的 Graphics/Compute/Present、`fragmentStoresAndAtomics` 和两张颜色附件、计算阶段至少 15 个存储缓冲和 4 个组合图像采样器，描述符集至少容纳 16 个存储缓冲。颜色与深度附件要求见 [Vulkan 设备要求](../../VULKAN.md#设备要求)。构建成功后还需在目标设备上检查 Vulkan 能力和实际显存占用。
 
 ## 包内容与输入
 

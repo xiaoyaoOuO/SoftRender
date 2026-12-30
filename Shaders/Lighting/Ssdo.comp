@@ -4,6 +4,7 @@
 #include "Common/Material.glsl"
 #include "Lights.glsl"
 #include "Environment.glsl"
+#include "GBuffer.glsl"
 #include "Ssdo.glsl"
 
 layout(local_size_x = PIXEL_GROUP, local_size_y = PIXEL_GROUP) in;
@@ -25,14 +26,6 @@ vec3 skyRadiance(vec3 dir)
     return vec3(textures.linearFromByte[rgb.r], textures.linearFromByte[rgb.g], textures.linearFromByte[rgb.b]);
 }
 
-// 相机使用透视投影，逆变换后的 1/w 即沿视线前向轴递增的线性视深。
-vec4 reconstruct(ivec2 xy, float depth)
-{
-    vec2 ndc = (vec2(xy) + 0.5) * (2.0 / vec2(width, height)) - 1.0;
-    vec4 p = inverseViewProjection * vec4(ndc.x, -ndc.y, depth, 1);
-    return vec4(p.xyz, 1.0) / p.w;
-}
-
 // 每个方向只比较一次深度。屏外、天空和过远的前景都保留原环境光。
 float traceSample(vec3 p, vec3 n, vec3 s, inout vec3 bounce)
 {
@@ -48,12 +41,17 @@ float traceSample(vec3 p, vec3 n, vec3 s, inout vec3 bounce)
         return 0.0;
     }
     ivec2 xy = ivec2(uv * vec2(width, height));
-    uvec4 hit = texelFetch(surfaceChange, xy, 0);
-    if ((hit.w & 0x80000000u) == 0u)
+    uvec4 hit = texelFetch(surface, xy, 0);
+    if (hit.x == 0u)
     {
         return 0.0;
     }
-    vec4 q = reconstruct(xy, texelFetch(radianceDepth, xy, 0).w);
+    uvec2 source = sources[uint(xy.y) * width + uint(xy.x)];
+    if ((source.y & 0x80000000u) == 0u)
+    {
+        return 0.0;
+    }
+    vec4 q = reconstruct(xy, uintBitsToFloat(hit.z));
     float dz = clip.w - q.w;
     vec3 delta = q.xyz - p;
     float distance2 = dot(delta, delta);
@@ -64,9 +62,9 @@ float traceSample(vec3 p, vec3 n, vec3 s, inout vec3 bounce)
     float weight = smoothstep(0.0, 0.06, min(edge.x, edge.y))
                  * (1.0 - smoothstep(0.36, 1.0, distance2 / (radius * radius)));
     // 余弦半球已经包含接收端余弦；朝向只用于排除背面和切平面下方的光源。
-    if (dot(n, delta) > bias && dot(guideNormal(hit.w), -delta) > bias)
+    if (dot(n, delta) > bias && dot(guideNormal(source.y), -delta) > bias)
     {
-        bounce += vec3(unpackHalf2x16(hit.z), unpackHalf2x16(hit.w).x) * weight;
+        bounce += unpackRgb(source) * weight;
     }
     return weight;
 }
@@ -81,7 +79,7 @@ void main()
     uint index = cell.y * ssdoSize().x + cell.x;
     float depth = 1.0;
     ivec2 xy = ivec2(0);
-    uvec4 center = uvec4(0);
+    uint object = 0u, normal = 0u;
     for (int i = 0; i < 4; ++i)
     {
         ivec2 pixel = ivec2(cell * 2u) + ivec2(i & 1, i >> 1);
@@ -89,22 +87,28 @@ void main()
         {
             continue;
         }
-        uvec4 tap = texelFetch(surfaceChange, pixel, 0);
-        float z = texelFetch(radianceDepth, pixel, 0).w;
-        if ((tap.w & 0x80000000u) != 0u && z >= -1.0 && z < depth)
+        uvec4 tap = texelFetch(surface, pixel, 0);
+        float z = uintBitsToFloat(tap.z);
+        if (tap.x == 0u)
+        {
+            continue;
+        }
+        uint bits = sources[uint(pixel.y) * width + uint(pixel.x)].y;
+        if ((bits & 0x80000000u) != 0u && z >= -1.0 && z < depth)
         {
             depth = z;
-            center = tap;
+            object = tap.x;
+            normal = bits;
             xy = pixel;
         }
     }
-    if (center.x == 0u)
+    if (object == 0u)
     {
         results[index] = SsdoSample(0u, 0.0, 0u, 0u, 0u, 0u);
         return;
     }
     vec3 p = reconstruct(xy, depth).xyz;
-    vec3 n = guideNormal(center.w);
+    vec3 n = guideNormal(normal);
     vec3 axis = abs(n.z) < 0.99 ? vec3(0,0,1) : vec3(1,0,0);
     vec3 t = normalize(cross(axis, n));
     vec3 b = cross(n, t);
@@ -131,6 +135,6 @@ void main()
     }
     vec3 visibility = vec3(1) - blocked / max(total, vec3(1e-6));
     bounce /= float(ssdoSamples);
-    uint guide = (center.w & 0xffff0000u) | uint((xy.x & 1) + 2 * (xy.y & 1));
-    results[index] = packSample(center.x, depth, guide, visibility, bounce);
+    uint guide = (normal & 0xffff0000u) | uint((xy.x & 1) + 2 * (xy.y & 1));
+    results[index] = packSample(object, depth, guide, visibility, bounce);
 }

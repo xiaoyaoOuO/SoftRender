@@ -11,10 +11,10 @@ namespace Render
 enum Binding : uint32_t
 {
     Frame, Mesh, Materials, Textures, EnvironmentMap, Lights, Fragments, Coverage,
-    ShadowMaps, Depths, Scene, Output, PreviousHistory, NextHistory, SsdoResults, BufferCount,
-    RadianceDepth = BufferCount, SurfaceChange, RsmFlux, RsmNormal, DiffuseIbl, BindingCount
+    ShadowMaps, Depths, Scene, Output, PreviousHistory, NextHistory, SsdoResults, GiSources, BufferCount,
+    Surface = BufferCount, RsmFlux, RsmNormal, SampledColor, BindingCount
 };
-enum class Pass { Ssdo, SsdoFilter, Resolve, Taa, Fxaa, Count };
+enum class Pass { Deferred, Ssdo, SsdoFilter, Resolve, Taa, Fxaa, Count };
 
 struct ShadowPass
 {
@@ -34,8 +34,8 @@ public:
 
     void Initialize();
     void Update(const std::array<Buffer,BufferCount>& buffers, bool swapHistory,
-                VkImageView radianceDepth, VkImageView surfaceChange, VkImageView rsmFlux, VkImageView rsmNormal,
-                VkImageView diffuseIbl);
+                VkImageView surface, VkImageView rsmFlux, VkImageView rsmNormal,
+                VkImageView sampledColor);
     void Bind(VkCommandBuffer cmd) const;
     void Dispatch(VkCommandBuffer cmd, Pass pass, uint32_t x, uint32_t y = 1) const;
     void SetShadow(VkCommandBuffer cmd, const ShadowPass& shadow) const;

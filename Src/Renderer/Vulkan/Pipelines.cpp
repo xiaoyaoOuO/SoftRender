@@ -61,7 +61,7 @@ void Pipelines::Initialize()
     std::array<VkDescriptorSetLayoutBinding,BindingCount> entries{};
     for (uint32_t i = 0; i < BufferCount; ++i)
     {
-        VkShaderStageFlags stages = VK_SHADER_STAGE_COMPUTE_BIT;
+        VkShaderStageFlags stages = i == Mesh ? 0 : VK_SHADER_STAGE_COMPUTE_BIT;
         if (i == Frame || i == Mesh || i == Materials || i == ShadowMaps)
         {
             stages |= VK_SHADER_STAGE_VERTEX_BIT;
@@ -74,8 +74,7 @@ void Pipelines::Initialize()
     }
     for (uint32_t i = BufferCount; i < BindingCount; ++i)
     {
-        const auto stage = i == RsmFlux || i == RsmNormal ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_COMPUTE_BIT;
-        entries[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, stage, nullptr};
+        entries[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
     }
     VkDescriptorSetLayoutCreateInfo setInfo{};
     setInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
@@ -120,7 +119,7 @@ void Pipelines::Initialize()
     CheckVulkan(vkCreatePipelineLayout(device, &layoutInfo, nullptr, &layout), "Create scene layout");
 
     const std::span<const uint32_t> shaders[] = {
-        Shader::Ssdo, Shader::SsdoFilter, Shader::Resolve, Shader::Taa, Shader::Fxaa
+        Shader::Deferred, Shader::Ssdo, Shader::SsdoFilter, Shader::Resolve, Shader::Taa, Shader::Fxaa
     };
     static_assert(std::size(shaders) == static_cast<size_t>(Pass::Count));
     for (size_t i = 0; i < pipelines.size(); ++i)
@@ -137,16 +136,15 @@ void Pipelines::Initialize()
 }
 
 void Pipelines::Update(const std::array<Buffer,BufferCount>& buffers, bool swapHistory,
-                       VkImageView radianceDepth, VkImageView surfaceChange, VkImageView rsmFlux, VkImageView rsmNormal,
-                       VkImageView diffuseIbl)
+                       VkImageView surface, VkImageView rsmFlux, VkImageView rsmNormal,
+                       VkImageView sampledColor)
 {
     std::array<VkDescriptorBufferInfo,BufferCount> infos{};
     const VkDescriptorImageInfo images[] = {
-        {sampler, radianceDepth, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-        {sampler, surfaceChange, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+        {sampler, surface, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
         {sampler, rsmFlux, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
         {sampler, rsmNormal, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-        {sampler, diffuseIbl, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}
+        {sampler, sampledColor, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}
     };
     static_assert(std::size(images) == BindingCount - BufferCount);
     std::array<VkWriteDescriptorSet,BindingCount> writes{};

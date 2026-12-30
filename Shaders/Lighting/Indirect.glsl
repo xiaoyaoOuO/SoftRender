@@ -2,7 +2,7 @@ layout(binding = 17) uniform sampler2D fluxDepthMap;
 layout(binding = 18) uniform sampler2D normalMap;
 
 // 返回白色漫反射接收面的出射辐亮度，合成阶段滤波后再乘接收材质的漫反射率。
-vec3 indirectDiffuse(vec3 position, vec3 normal)
+vec3 indirectDiffuse(ivec2 pixel, vec3 position, vec3 normal)
 {
     ShadowMap m = maps[rsmView];
     float texel = m.direction.w;
@@ -22,7 +22,7 @@ vec3 indirectDiffuse(vec3 position, vec3 normal)
     float area = texel * texel;
     // 相邻的 5×5 像素交错使用 25 个固定的子序列，合成时只在相同表面内共享。
     const int side = GI_FILTER_RADIUS * 2 + 1;
-    ivec2 cell = ivec2(gl_FragCoord.xy) % side;
+    ivec2 cell = pixel % side;
     float phase = float(cell.x + cell.y * side) / float(side * side);
     float rotation = 2.0 * pi * phase;
     vec3 sum = vec3(0);

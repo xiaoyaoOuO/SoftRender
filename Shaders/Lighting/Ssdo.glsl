@@ -7,9 +7,6 @@ struct SsdoSample
     uint visibilityRG, visibilityB_bounceR, bounceGB;
 };
 
-layout(binding = 15) uniform sampler2D radianceDepth;
-layout(binding = 16) uniform usampler2D surfaceChange;
-
 vec3 guideNormal(uint bits)
 {
     vec3 n = vec3((uvec3(bits) >> uvec3(16,21,26)) & 31u);

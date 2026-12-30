@@ -19,8 +19,8 @@ void main()
         discard;
     }
     MaterialData m = materials[mat];
-    vec3 texel = sampleMap(m.diffuseMap, uv, dx, dy).rgb;
-    vec3 diffuse = baseColor(mat, color, texel) * (1.0 - m.ambientMetallic.a);
+    vec3 texel = sampleColor(mat, color, uv, dx, dy);
+    vec3 diffuse = baseColor(mat, texel) * (1.0 - m.ambientMetallic.a);
     LightData sun = lights[giLight];
     // 每单位光空间投影面积的通量。入射余弦已包含在投影面积中，背面和金属仍写深度挡光。
     vec3 flux = dot(normal, -sun.direction.xyz) > 0.0 ? diffuse * sun.radiance.rgb : vec3(0);

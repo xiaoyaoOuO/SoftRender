@@ -67,7 +67,7 @@ vec3 directLighting(vec3 position, vec3 n, vec3 v, vec3 base, float roughness, f
         vec3 fresnel = f0 + (1.0 - f0) * pow5(1.0 - hv);
         vec3 specular = distribution * geometry * fresnel / max(4.0 * nv * nl, 1e-6);
         vec3 diffuse = (1.0 - fresnel) * (1.0 - metallic) * base / pi;
-#ifdef SSDO_PASS
+#ifdef DEFERRED_PASS
         source += diffuse * (radiance * visibility) * nl;
 #endif
         total += (diffuse + specular) * (radiance * visibility) * nl;
@@ -77,19 +77,17 @@ vec3 directLighting(vec3 position, vec3 n, vec3 v, vec3 base, float roughness, f
 }
 
 // 所有透明模式共用直接光与 IBL。仅实体路径会继续计算反弹。
-vec3 shade(uint matId, vec3 position, vec3 normal, vec3 color, vec2 uv, vec2 dx, vec2 dy,
-           out uint shadowChange, out vec3 diffuse, out vec3 n, out vec3 source, out vec3 diffuseIbl)
+vec3 shade(uint matId, vec3 position, vec3 n, vec3 texel,
+           out uint shadowChange, out vec3 diffuse, out vec3 source, out vec3 diffuseIbl)
 {
     MaterialData m = materials[matId];
-    vec3 texel = sampleMap(m.diffuseMap, uv, dx, dy).rgb;
-    vec3 base = baseColor(matId, color, texel);
+    vec3 base = baseColor(matId, texel);
     vec3 ka = matId == 0u ? vec3(0) : m.ambientMetallic.rgb * texel;
     vec3 emissive = m.emissiveOpacity.rgb * texel;
     float roughness = m.diffuseRoughness.a, metallic = m.ambientMetallic.a;
-    n = dot(normal, normal) > 0.0 ? normalize(normal) : vec3(0);
     diffuse = base * (1.0 - metallic);
-#ifndef SSDO_PASS
-    // SSDO 实体在预览时仍须写入反弹源，底色留到合成阶段隐藏。
+#ifndef DEFERRED_PASS
+    // 透明层在预览时沿用原有的黑色遮挡。
     if (indirectOnly != 0u || visibilityOnly != 0u)
     {
         shadowChange = 0u;

@@ -99,9 +99,14 @@ vec4 sampleMap(uint header, vec2 uv, vec2 dx, vec2 dy)
 uint alphaMode(uint matId) { return materials[matId].mode; }
 float alphaCutoff(uint matId) { return materials[matId].cutoff; }
 
-vec3 baseColor(uint matId, vec3 color, vec3 texel)
+vec3 sampleColor(uint matId, vec3 color, vec2 uv, vec2 dx, vec2 dy)
 {
-    return clamp(matId == 0u ? color : materials[matId].diffuseRoughness.rgb * texel, 0.0, 1.0);
+    return matId == 0u ? color : sampleMap(materials[matId].diffuseMap, uv, dx, dy).rgb;
+}
+
+vec3 baseColor(uint matId, vec3 texel)
+{
+    return clamp(matId == 0u ? texel : materials[matId].diffuseRoughness.rgb * texel, 0.0, 1.0);
 }
 
 bool skipMaterial(uint matId)

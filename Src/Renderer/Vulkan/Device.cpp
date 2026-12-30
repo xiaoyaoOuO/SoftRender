@@ -76,7 +76,7 @@ bool SupportsAttachments(VkPhysicalDevice gpu)
         return (properties.optimalTilingFeatures & required) == required;
     };
     constexpr auto color = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
-    return supports(VK_FORMAT_R32G32B32A32_SFLOAT, color) && supports(VK_FORMAT_R32G32B32A32_UINT, color) &&
+    return supports(VK_FORMAT_R32G32B32A32_UINT, color) &&
            supports(VK_FORMAT_R16G16B16A16_SFLOAT, color) &&
            supports(VK_FORMAT_D32_SFLOAT, VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) &&
            supports(VK_FORMAT_D16_UNORM, VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT |
@@ -115,10 +115,17 @@ void SelectDevice(Device& target)
         {
             reason = "required color or depth attachment formats unavailable";
         }
-        else if (limits.maxPerStageDescriptorStorageBuffers < Render::BufferCount ||
+        else if (limits.maxPerStageDescriptorStorageBuffers < Render::BufferCount - 1 ||
                  limits.maxDescriptorSetStorageBuffers < Render::BufferCount)
         {
-            reason = "15 storage buffers per compute stage and descriptor set required";
+            reason = "15 storage buffers per compute stage and 16 per descriptor set required";
+        }
+        else if (limits.maxColorAttachments < 2 || limits.maxFragmentOutputAttachments < 2 ||
+                 limits.maxPerStageDescriptorSamplers < 4 || limits.maxDescriptorSetSamplers < 4 ||
+                 limits.maxPerStageDescriptorSampledImages < 4 || limits.maxDescriptorSetSampledImages < 4 ||
+                 limits.maxPerStageResources < Render::BindingCount - 1)
+        {
+            reason = "two color attachments and four compute image samplers required";
         }
         else if (limits.maxComputeWorkGroupInvocations < PIXEL_GROUP * PIXEL_GROUP ||
                  limits.maxComputeWorkGroupSize[0] < PIXEL_GROUP || limits.maxComputeWorkGroupSize[1] < PIXEL_GROUP)

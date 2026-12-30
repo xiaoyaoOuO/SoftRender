@@ -169,7 +169,8 @@ struct VulkanRenderer::State
         {
             hasDiffuseSurface = HasDiffuseSurface(frame);
         }
-        const bool useRsm = frame.gi != GiMode::Off && hasDiffuseSurface && lighting.mainDirectional != UINT32_MAX;
+        const bool useRsm = frame.gi == GiMode::Rsm && hasDiffuseSurface && lighting.mainDirectional != UINT32_MAX;
+        const bool useSsdo = frame.gi == GiMode::Ssdo;
         const auto giLight = useRsm ? lighting.mainDirectional : UINT32_MAX;
         const bool giChanged = data.header.giLight != giLight;
         data.Update(frame, giLight);
@@ -191,6 +192,9 @@ struct VulkanRenderer::State
         const auto historyBytes = frame.aa == AntiAliasingMode::Taa ? 32 * pixels : 0;
         Resize(PreviousHistory, historyBytes);
         Resize(NextHistory, historyBytes);
+        // 半分辨率结果包括引导数据，透明分区重绘时无需再读取分区外的主相机附件。
+        const VkDeviceSize halfPixels = VkDeviceSize((h.width + 1) / 2) * ((h.height + 1) / 2);
+        Resize(SsdoResults, useSsdo ? 2 * halfPixels * SSDO_WORDS * sizeof(uint32_t) : 0);
 
         // 链表容量是每次绘制的预算。至少能容纳一个像素上所有源三角形的片元。
         const auto capacity = std::min<VkDeviceSize>(limits.maxStorageBufferRange / LayerBytes,
@@ -223,9 +227,9 @@ struct VulkanRenderer::State
         {
             writeMap(h.rsmView, lighting.rsmMap);
         }
-        graphics.Resize(cmd, {h.width, h.height}, maxSide, useRsm);
+        graphics.Resize(cmd, {h.width, h.height}, maxSide, useRsm, useSsdo);
         pipelines.Update(buffers, h.shadowSlot != 0, graphics.RadianceDepth(), graphics.SurfaceChange(),
-                         graphics.RsmFlux(), graphics.RsmNormal());
+                         graphics.RsmFlux(), graphics.RsmNormal(), graphics.DiffuseIbl());
         pipelines.Bind(cmd);
         Barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                 VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT, shaderStages, shaderAccess);
@@ -298,6 +302,18 @@ struct VulkanRenderer::State
         Barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, shaderAccess);
         graphics.DrawScene(cmd, 3 * h.faceCount, h.hasBlend, h.giLight != UINT32_MAX, region);
+        // 渲染通道的外部依赖已使相机附件可读。只在首次全屏绘制后计算，子分区共用这份结果。
+        if (h.giMode == static_cast<uint32_t>(GiMode::Ssdo) &&
+            region.extent.width == h.width && region.extent.height == h.height)
+        {
+            for (Pass pass : {Pass::Ssdo, Pass::SsdoFilter})
+            {
+                pipelines.Dispatch(cmd, pass, ((h.width + 1) / 2 + PIXEL_GROUP - 1) / PIXEL_GROUP,
+                                   ((h.height + 1) / 2 + PIXEL_GROUP - 1) / PIXEL_GROUP);
+                Barrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, shaderAccess);
+            }
+        }
         if (h.hasBlend)
         {
             Barrier(cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,

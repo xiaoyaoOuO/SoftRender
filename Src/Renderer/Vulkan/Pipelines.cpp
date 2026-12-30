@@ -74,7 +74,7 @@ void Pipelines::Initialize()
     }
     for (uint32_t i = BufferCount; i < BindingCount; ++i)
     {
-        const auto stage = i >= RsmFlux ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_COMPUTE_BIT;
+        const auto stage = i == RsmFlux || i == RsmNormal ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_COMPUTE_BIT;
         entries[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, stage, nullptr};
     }
     VkDescriptorSetLayoutCreateInfo setInfo{};
@@ -119,7 +119,9 @@ void Pipelines::Initialize()
     // 创建共用的管线布局，约定图形和计算着色器如何接收描述符集和推送常量。
     CheckVulkan(vkCreatePipelineLayout(device, &layoutInfo, nullptr, &layout), "Create scene layout");
 
-    const std::span<const uint32_t> shaders[] = {Shader::Resolve, Shader::Taa, Shader::Fxaa};
+    const std::span<const uint32_t> shaders[] = {
+        Shader::Ssdo, Shader::SsdoFilter, Shader::Resolve, Shader::Taa, Shader::Fxaa
+    };
     static_assert(std::size(shaders) == static_cast<size_t>(Pass::Count));
     for (size_t i = 0; i < pipelines.size(); ++i)
     {
@@ -135,14 +137,16 @@ void Pipelines::Initialize()
 }
 
 void Pipelines::Update(const std::array<Buffer,BufferCount>& buffers, bool swapHistory,
-                       VkImageView radianceDepth, VkImageView surfaceChange, VkImageView rsmFlux, VkImageView rsmNormal)
+                       VkImageView radianceDepth, VkImageView surfaceChange, VkImageView rsmFlux, VkImageView rsmNormal,
+                       VkImageView diffuseIbl)
 {
     std::array<VkDescriptorBufferInfo,BufferCount> infos{};
     const VkDescriptorImageInfo images[] = {
         {sampler, radianceDepth, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
         {sampler, surfaceChange, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
         {sampler, rsmFlux, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-        {sampler, rsmNormal, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}
+        {sampler, rsmNormal, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+        {sampler, diffuseIbl, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}
     };
     static_assert(std::size(images) == BindingCount - BufferCount);
     std::array<VkWriteDescriptorSet,BindingCount> writes{};

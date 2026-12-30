@@ -31,6 +31,8 @@ struct WorldSettings
     SceneKind sceneKind = SceneKind::Character;
     AntiAliasingMode antiAliasing = AntiAliasingMode::Taa;
     GiMode gi = GiMode::Off;
+    GiPreview giPreview = GiPreview::Composite;
+    std::uint32_t ssdoSamples = 16;
 };
 
 class World
@@ -58,6 +60,9 @@ public:
     void SetAntiAliasingMode(AntiAliasingMode mode);
     GiMode GetGiMode() const { return gi; }
     void SetGiMode(GiMode mode);
+    GiPreview GetGiPreview() const { return giPreview; }
+    void SetGiPreview(GiPreview preview);
+    bool CanPreviewVisibility() const;
     // 场景结构、材质或天空盒变化后调用，让 TAA 从新的画面重新累积。
     void InvalidateTemporalHistory() { resetHistory = true; }
 
@@ -80,6 +85,8 @@ private:
     WorldLightConfig lightConfig;
     AntiAliasingMode antiAliasing = AntiAliasingMode::Taa;
     GiMode gi = GiMode::Off;
+    GiPreview giPreview = GiPreview::Composite;
+    std::uint32_t ssdoSamples = 16;
     bool resetHistory = true;
     bool meshChanged = true;
     SceneKind sceneKind = SceneKind::Character;

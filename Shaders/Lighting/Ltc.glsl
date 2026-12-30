@@ -101,7 +101,8 @@ float cosineIntegral(vec3 points[6], int count, float winding)
     return clamp(sum * winding, 0.0, 1.0);
 }
 
-vec3 areaLighting(vec3 position, vec3 n, vec3 v, vec3 base, float roughness, float metallic)
+vec3 areaLighting(vec3 position, vec3 n, vec3 v, vec3 base, float roughness, float metallic,
+                  inout vec3 source)
 {
     if (hasAreaLights == 0u)
     {
@@ -154,6 +155,9 @@ vec3 areaLighting(vec3 position, vec3 n, vec3 v, vec3 base, float roughness, flo
         }
         float winding = side > 0.0 ? -1.0 : 1.0;
         float jd = metallic == 1.0 ? 0.0 : cosineIntegral(p, count, winding);
+#ifdef SSDO_PASS
+        source += light.radiance.rgb * (diffuse * jd);
+#endif
 
         // 逆变换会改变顶点高度，镜面积分必须在新的半球里再次裁剪。
         for (int j = 0; j < count; ++j)

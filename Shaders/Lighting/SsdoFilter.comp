@@ -1,0 +1,49 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "Common/Frame.glsl"
+#include "Ssdo.glsl"
+
+layout(local_size_x = PIXEL_GROUP, local_size_y = PIXEL_GROUP) in;
+layout(std430, binding = 14) buffer SsdoResults { SsdoSample results[]; };
+
+void main()
+{
+    uvec2 cell = gl_GlobalInvocationID.xy;
+    if (any(greaterThanEqual(cell, ssdoSize())))
+    {
+        return;
+    }
+    uint index = cell.y * ssdoSize().x + cell.x;
+    SsdoSample center = results[index];
+    if (center.object == 0u)
+    {
+        results[filteredOffset() + index] = center;
+        return;
+    }
+    vec3 n = guideNormal(center.guide);
+    vec3 visibility = vec3(0), bounce = vec3(0);
+    float total = 0.0;
+    // 间隔两个半分辨率像素取样，留给全分辨率上采样填充中间的方向。
+    for (int y = -2; y <= 2; ++y)
+    {
+        for (int x = -2; x <= 2; ++x)
+        {
+            uvec2 p = uvec2(ivec2(cell) + 2 * ivec2(x,y));
+            if (any(greaterThanEqual(p, ssdoSize())))
+            {
+                continue;
+            }
+            SsdoSample tap = results[p.y * ssdoSize().x + p.x];
+            if (tap.object != center.object)
+            {
+                continue;
+            }
+            float w = exp2(-0.25 * float(x*x + y*y)) * surfaceWeight(n, center.depth, tap);
+            accumulate(tap, w, visibility, bounce);
+            total += w;
+        }
+    }
+    // 中心样本始终有效且权重为一。
+    results[filteredOffset() + index] = packSample(center.object, center.depth, center.guide,
+                                                   visibility / total, bounce / total);
+}

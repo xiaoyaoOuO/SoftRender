@@ -2,7 +2,7 @@
 
 迁移开发分支为 `codex/vulkan-mobile`，基于 `main` 的 `2c3ca78e8763caa72512a96a2ed9b88c1d9b8ffa`。本地归档分支 `codex/archive-cpu` 指向该提交。旧版工作区已有的 CMake 修改与 README 草稿不属于归档提交。当前构建没有 CPU 渲染目标、线程池或后端切换入口。
 
-Windows 已构建和运行。[Android arm64 工程与输入说明](Platform/Android/README.md) 已接入同一套 C++ 和着色器，APK 构建和真机验证尚未完成。[验证记录](validation/Vulkan.md) 列出覆盖范围和实测数据。
+Windows 已构建和运行。[Android arm64 工程与输入说明](Platform/Android/README.md) 已接入同一套 C++ 和着色器，APK 构建和真机验证尚未完成。
 
 ## Windows 构建
 
@@ -28,7 +28,7 @@ cmake --build --preset mingw64-release --target screenshot
 ## 设备要求
 
 - Vulkan 1.1，同一队列支持图形和计算。窗口模式还需该队列支持呈现，并有可用的 RGBA8 或 BGRA8 UNORM 表面。无窗口模式也使用硬件光栅化。
-- 8×8 线程计算工作组，每阶段和每描述符集至少 14 个存储缓冲。透明片元链表需要 `fragmentStoresAndAtomics`。
+- 8×8 线程计算工作组，计算阶段及描述符集至少 15 个存储缓冲。透明片元链表需要 `fragmentStoresAndAtomics`。
 - 主相机使用 D32_SFLOAT 深度附件及可采样的 R32G32B32A32_SFLOAT、R32G32B32A32_UINT 颜色附件。平行光、聚光灯和点光源使用可复制到缓冲的 D16_UNORM 深度附件。反射阴影图还需要可采样的 R16G16B16A16_SFLOAT 颜色附件。启动时即检查这些格式。
 
 ## 资源与许可
@@ -72,16 +72,26 @@ cmake --build --preset mingw64-release --target screenshot
 
 ### RSM 全局光照
 
-在 **Scene → Preset → Cathedral** 进入教堂，保持初始机位和平行光阴影不变。在 **Inspector → GI** 先选 **Off** 看左侧柱身上的直射光，再切到 **On** 看右侧柱列、拱顶和中间过道的暗部。切到 **Indirect only** 可单独检查反弹光。用 `--environment off` 启动可排除环境光。
+在 **Scene → Preset → Cathedral** 进入教堂，保持初始机位和平行光阴影不变。在 **Inspector → GI** 先选 **Off** 看左侧柱身上的直射光，再切到 **RSM** 看右侧柱列、拱顶和中间过道的暗部。用 **GI preview → Indirect only** 单独检查反弹光。用 `--environment off` 启动可排除环境光。
 
 教堂预设将 IBL 强度设为默认值的 15%。仅在这个预设中，彩窗材质 Sapphire 和 Rosace 使用 Blend，石窗棂仍投影。阳光可穿过玻璃，投影没有彩色滤光效果。原始 OBJ 和 MTL 保持不变。
 
-选择 **Character**，关掉环境光，在 **Inspector → GI** 切换 **Off**（默认）、**On** 和 **Indirect only**。观察角色下巴、袖口和裙摆下方来自地面的补光，再看脚边地面上来自蓝色衣物的染色。**Mixed Lights** 中可保留红蓝局部灯作对照。
+选择 **Character**，关掉环境光，在 **Inspector → GI** 切换 **Off**（默认）和 **RSM**。观察角色下巴、袖口和裙摆下方来自地面的补光，再看脚边地面上来自蓝色衣物的染色。**Mixed Lights** 中可保留红蓝局部灯作对照。
 
-- 只计算第一盏启用、有效且有正辐射贡献的平行光的一次漫反射。`Shadows` 只控制直接阴影。关闭这盏灯的 `Enabled` 才会切到下一盏有效平行光。没有主光时，On 与 Off 相同，Indirect only 为黑色。Spot、Point、LTC、IBL、自发光和镜面项均不参与反弹。
+- 只计算第一盏启用、有效且有正辐射贡献的平行光的一次漫反射。`Shadows` 只控制直接阴影。关闭这盏灯的 `Enabled` 才会切到下一盏有效平行光。没有主光时，RSM 合成与 Off 相同，Indirect only 为黑色。Spot、Point、LTC、IBL、自发光和镜面项均不参与 RSM 反弹。
 - 512² 反射阴影图与直接阴影共用中心和方向。每个面向外扩展一个采样半径（3.5 个世界单位），保留附近的反射面，包括镜头外的表面和不投射直接阴影的地面。需要更新时在直接阴影之后独立绘制。投影槽为 `2 × viewStride`，位于两帧直接阴影视图之后。两张 RGBA16F 分别保存漫反射通量密度与深度、世界法线与命中标记。
 - Opaque 和通过裁剪的 Mask 在半径 3.5 的光空间圆盘内取 32 个样本。相邻像素交错使用 25 组序列。合成时按物体编号、深度和法线做 5×5 滤波，再乘中心像素的漫反射率。金属能遮挡太阳，纯金属不贡献漫反射。Blend 只参与原有透明合成，溢出重绘时实体多画两像素边界供滤波使用。
-- 只测试太阳到反射面的遮挡。反射面和接收面之间有隔板时仍会漏光。过大的投影范围也会降低反射图对小物体的采样精度。实测与合并绘制对照见[验证记录](validation/Vulkan.md)。
+- 只测试太阳到反射面的遮挡。反射面和接收面之间有隔板时仍会漏光。过大的投影范围也会降低反射图对小物体的采样精度。
+
+### SSDO 全局光照
+
+在 **Inspector → GI** 选择 **SSDO**，靠近受光柱脚观察石板和长椅。切换到 **RSM** 时可以保留 **GI preview → Indirect only**。两种算法每帧只执行一种，切换算法或预览会清空 TAA 历史，相机、灯光、模型和抗锯齿设置保持不变。
+
+- **Composite** 保留原来的直接光、镜面 IBL 和自发光，用逐通道可见率衰减漫反射 IBL，再加一次漫反射。**RGB visibility** 单独显示可见率，白色表示无遮挡。需要天空和漫反射 IBL，条件不满足或切到 RSM 时回到合成。关闭环境光仍可看反弹。
+- Opaque 和通过裁剪的 Mask 写入直接漫反射及自发光。平行光、点光、聚光和 LTC 面光沿用各自的可见性，高光、IBL 和历史反弹不参与。纯金属可以遮挡，漫反射率为零。Blend 在 GI 之后、抗锯齿之前按原透明链表合成。
+- 每个 2×2 块选最近有效表面，按余弦分布投影 16 个固定样本。半径 1.25、厚度上限 0.65、深度偏移 0.005，单位均为世界单位。相同的命中同时用于环境遮蔽与反弹。用未卷积的天空按方向取样，按 sRGB 表解码到线性空间。反弹按所有样本数取平均。
+- 5×5 半分辨率滤波和 3×3 全分辨率上采样均检查物体编号、深度与法线，最后乘接收面的漫反射率。透明链表溢出时，所有分区复用首次全屏绘制的 SSDO 结果。屏幕边缘逐渐淡出，画面外或被前景挡住的亮面无法持续供光。低采样数下纯反弹视图可见噪声。
+- 首次选择 SSDO 时增加一张漫反射 IBL 附件，优先用 B10G11R11 UFLOAT，不支持时用 RGBA16F。同尺寸下保留该附件。半分辨率缓冲按宽高分别向上取整，原始和滤波结果各占每点 24 字节，离开 SSDO 后缩为占位缓冲。720p 下两份结果共 10.55 MiB，32 位附件约 3.52 MiB。
 
 ### 视口操作
 
@@ -102,6 +112,9 @@ $exe = '.\build\mingw64-release\bin\SoftRender.exe'
 & $exe --headless --scene character --aa off --snapshot mary.ppm
 & $exe --scene character --environment off --gi on
 & $exe --scene cathedral --gi off
+& $exe --scene cathedral --gi on --gi-method ssdo
+& $exe --headless --scene cathedral --aa off --gi indirect --gi-method ssdo --ssdo-samples 32 --snapshot ssdo.ppm
+& $exe --headless --scene cathedral --aa off --gi visibility --gi-method ssdo --snapshot visibility.ppm
 & $exe --headless --scene character --environment off --aa off --gi indirect --snapshot bounce.ppm
 & $exe --scene lights --gi on
 & $exe --scene lights
@@ -116,7 +129,9 @@ $exe = '.\build\mingw64-release\bin\SoftRender.exe'
 | `--scene` | `character`、`cathedral`、`iblgrid`、`ltc`、`lights` |
 | `--environment` | 六面图目录或 `off`。默认 GraceCathedral，LTC 和 Mixed Lights 默认关闭 |
 | `--ibl` | `full`、`diffuse`、`specular`、`off`。关闭 IBL 仍可显示天空 |
-| `--gi` | `off`（默认）、`on`（叠加一次漫反射）、`indirect`（仅显示反弹光） |
+| `--gi` | `off`（默认）、`on`（合成）、`indirect`（仅反弹）、`visibility`（SSDO 的 RGB 可见率） |
+| `--gi-method` | `rsm`（默认）、`ssdo`。单独指定算法不会开启 GI |
+| `--ssdo-samples` | `8`、`16`（默认）、`32` |
 | `--aa` | `taa`、`fxaa`、`off` |
 | `--time` | 非负有限的初始秒数，沿用原有时钟，不会自动旋转角色 |
 | `--headless` | 跳过 SDL 窗口和交换链，单独使用会连续渲染 |

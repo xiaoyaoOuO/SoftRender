@@ -35,7 +35,9 @@ void PrintUsage(const std::string& executable)
         << "  --scene <name>       character (default), cathedral, iblgrid, ltc or lights\n"
         << "  --environment <dir>  Environment directory or off (ltc/lights: off, others: assets/cubemap/GraceCathedral)\n"
         << "  --ibl <mode>         full (default), diffuse, specular, or off (sky only)\n"
-        << "  --gi <mode>          off (default), on, or indirect (show only the diffuse bounce)\n"
+        << "  --gi <mode>          off (default), on, indirect (bounce only) or visibility (SSDO + diffuse IBL)\n"
+        << "  --gi-method <name>   rsm (default) or ssdo. Does not enable GI by itself.\n"
+        << "  --ssdo-samples <n>   8, 16 (default) or 32 samples per half-resolution pixel\n"
         << "  --aa <mode>          taa (default), fxaa, or off\n"
         << "  --headless           Render offscreen without a window\n"
         << "  --snapshot <file>    Save the first frame as a binary PPM and exit\n"
@@ -90,6 +92,8 @@ try
     ScreenConfig config;
     WorldSettings settings;
     bool explicitEnvironment = false;
+    bool giEnabled = false;
+    GiMode giMethod = GiMode::Rsm;
     float startTime = 0.0f;
 
     for (int i = 1; i < argc; ++i)
@@ -112,7 +116,8 @@ try
             }
         }
         else if (argument == "--scene" || argument == "--environment" || argument == "--ibl" ||
-                 argument == "--gi" || argument == "--aa")
+                 argument == "--gi" || argument == "--gi-method" || argument == "--ssdo-samples" ||
+                 argument == "--aa")
         {
             if (i + 1 >= argc || std::string_view(argv[i + 1]).starts_with('-'))
             {
@@ -161,17 +166,29 @@ try
             {
                 settings.iblMode = IblMode::Off;
             }
-            else if (argument == "--gi" && value == "off")
+            else if (argument == "--gi" && (value == "off" || value == "on"))
             {
-                settings.gi = GiMode::Off;
+                giEnabled = value == "on";
+                settings.giPreview = GiPreview::Composite;
             }
-            else if (argument == "--gi" && value == "on")
+            else if (argument == "--gi" && (value == "indirect" || value == "visibility"))
             {
-                settings.gi = GiMode::On;
+                giEnabled = true;
+                settings.giPreview = value == "indirect" ? GiPreview::Indirect : GiPreview::Visibility;
             }
-            else if (argument == "--gi" && value == "indirect")
+            else if (argument == "--gi-method" && (value == "rsm" || value == "ssdo"))
             {
-                settings.gi = GiMode::Indirect;
+                giMethod = value == "rsm" ? GiMode::Rsm : GiMode::Ssdo;
+            }
+            else if (argument == "--ssdo-samples")
+            {
+                int samples = 0;
+                if (!ParsePositiveInteger(value, samples) || (samples != 8 && samples != 16 && samples != 32))
+                {
+                    std::cerr << "Invalid value for --ssdo-samples: '" << value << "' (expected 8, 16 or 32)\n";
+                    return 1;
+                }
+                settings.ssdoSamples = samples;
             }
             else if (argument == "--aa" && value == "taa")
             {
@@ -229,6 +246,7 @@ try
         }
     }
 
+    settings.gi = giEnabled ? giMethod : GiMode::Off;
     if (!explicitEnvironment && (settings.sceneKind == SceneKind::Ltc || settings.sceneKind == SceneKind::Lights))
     {
         settings.environmentDirectory = "off";

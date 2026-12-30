@@ -74,6 +74,7 @@ void World::Initialize(const WorldSettings& settings, float aspectRatio)
     iblMode = settings.iblMode;
     antiAliasing = settings.antiAliasing;
     gi = settings.gi;
+    ssdoSamples = settings.ssdoSamples;
     camera = Camera();
     camera.SetAspectRatio(aspectRatio);
     environment.reset();
@@ -87,6 +88,11 @@ void World::Initialize(const WorldSettings& settings, float aspectRatio)
         defaultEnvironmentDirectory = environmentDirectory;
     }
     BuildScene();
+    SetGiPreview(settings.giPreview);
+    if (settings.giPreview == GiPreview::Visibility && giPreview != GiPreview::Visibility)
+    {
+        std::cerr << "World: visibility requires SSDO, sky and diffuse IBL. Showing composite.\n";
+    }
 }
 
 FrameInput World::BuildFrameInput(std::uint32_t width, std::uint32_t height) const
@@ -102,6 +108,8 @@ FrameInput World::BuildFrameInput(std::uint32_t width, std::uint32_t height) con
     frame.iblIntensity = lightConfig.IblIntensity;
     frame.aa = antiAliasing;
     frame.gi = gi;
+    frame.giPreview = giPreview;
+    frame.ssdoSamples = ssdoSamples;
     frame.resetHistory = resetHistory;
     frame.meshChanged = meshChanged;
     frame.instances.reserve(objects.size());
@@ -159,6 +167,7 @@ bool World::SwitchSkybox(const std::filesystem::path& directory, std::string& de
     {
         defaultEnvironmentDirectory = environmentDirectory;
     }
+    SetGiPreview(giPreview);
     InvalidateTemporalHistory();
     return true;
 }
@@ -184,6 +193,7 @@ void World::SwitchScene(SceneKind kind)
     camera.SetAspectRatio(aspectRatio);
 
     BuildScene();
+    SetGiPreview(giPreview);
 }
 
 void World::SetAntiAliasingMode(AntiAliasingMode mode)
@@ -200,6 +210,26 @@ void World::SetGiMode(GiMode mode)
     if (gi != mode)
     {
         gi = mode;
+        SetGiPreview(giPreview);
+        InvalidateTemporalHistory();
+    }
+}
+
+bool World::CanPreviewVisibility() const
+{
+    return gi == GiMode::Ssdo && environment && environment->HasSky() &&
+           environment->HasDiffuseIbl() && lightConfig.IblIntensity > 0.0f;
+}
+
+void World::SetGiPreview(GiPreview preview)
+{
+    if (gi == GiMode::Off || (preview == GiPreview::Visibility && !CanPreviewVisibility()))
+    {
+        preview = GiPreview::Composite;
+    }
+    if (giPreview != preview)
+    {
+        giPreview = preview;
         InvalidateTemporalHistory();
     }
 }

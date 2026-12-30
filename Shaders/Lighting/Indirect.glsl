@@ -1,5 +1,5 @@
-layout(binding = 16) uniform sampler2D fluxDepthMap;
-layout(binding = 17) uniform sampler2D normalMap;
+layout(binding = 17) uniform sampler2D fluxDepthMap;
+layout(binding = 18) uniform sampler2D normalMap;
 
 // 返回白色漫反射接收面的出射辐亮度，合成阶段滤波后再乘接收材质的漫反射率。
 vec3 indirectDiffuse(vec3 position, vec3 normal)

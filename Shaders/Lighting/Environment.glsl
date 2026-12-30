@@ -83,7 +83,7 @@ vec2 sampleBrdf(float nv, float roughness)
                mix(brdfTexel(bottom + lo.x), brdfTexel(bottom + hi.x), fract(p.x)), fract(p.y));
 }
 
-vec3 imageBasedLighting(vec3 n, vec3 v, vec3 ka, float roughness, float metallic)
+vec3 imageBasedLighting(vec3 n, vec3 v, vec3 ka, float roughness, float metallic, out vec3 diffuseIbl)
 {
     float nv = max(dot(n, v), 0.0);
     vec3 f0 = mix(vec3(0.04), ka, metallic);
@@ -101,11 +101,13 @@ vec3 imageBasedLighting(vec3 n, vec3 v, vec3 ka, float roughness, float metallic
         }
         indirect = specular * (f0 * ab.x + ab.y);
     }
+    diffuseIbl = vec3(0);
     if (environment.diffuse.y != 0u)
     {
         vec3 fresnel = f0 + (max(vec3(1.0 - roughness), f0) - f0) * pow5(1.0 - nv);
         vec3 irradiance = sampleCube(environment.diffuse, projectCube(n), false);
-        indirect += irradiance * ka * (1.0 - metallic) * (1.0 - fresnel);
+        diffuseIbl = irradiance * ka * (1.0 - metallic) * (1.0 - fresnel);
+        indirect += diffuseIbl;
     }
     return indirect;
 }

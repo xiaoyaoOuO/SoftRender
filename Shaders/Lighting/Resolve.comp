@@ -4,10 +4,11 @@
 #include "Common/Material.glsl"
 #include "Raster/Coverage.glsl"
 #include "Environment.glsl"
+#include "Ssdo.glsl"
 
 layout(local_size_x = PIXEL_GROUP, local_size_y = PIXEL_GROUP) in;
-layout(binding = 14) uniform sampler2D radianceDepth;
-layout(binding = 15) uniform usampler2D surfaceChange;
+layout(std430, binding = 14) readonly buffer SsdoResults { SsdoSample results[]; };
+layout(binding = 19) uniform sampler2D diffuseIbl;
 layout(push_constant) uniform Region { uvec2 origin, extent; };
 
 // 每个像素只由一个线程访问。按从远到近插入，同深度后提交的面先混合。
@@ -49,12 +50,6 @@ vec3 composite(uint head, vec3 rgb)
     return rgb;
 }
 
-vec3 guideNormal(uint bits)
-{
-    vec3 n = vec3((uvec3(bits) >> uvec3(16,21,26)) & 31u);
-    return normalize(n - 15.5);
-}
-
 // 只平滑入射光，最后乘中心像素的材质，保留贴图细节。中心样本自身的权重始终为一。
 vec3 filteredBounce(ivec2 xy, uvec4 center, float depth)
 {
@@ -86,6 +81,53 @@ vec3 filteredBounce(ivec2 xy, uvec4 center, float depth)
     return diffuse * diffuse * (sum / total);
 }
 
+// 联合双边上采样同时还原两种入射量，不读取邻居的全分辨率附件。
+vec3 resolveSsdo(ivec2 xy, uvec4 center, vec4 hit)
+{
+    vec3 visibility = vec3(1), bounce = vec3(0);
+    if ((center.w & 0x80000000u) != 0u)
+    {
+        vec3 n = guideNormal(center.w);
+        vec3 sum = vec3(0);
+        float total = 0.0;
+        for (int y = -1; y <= 1; ++y)
+        {
+            for (int x = -1; x <= 1; ++x)
+            {
+                ivec2 cell = xy / 2 + ivec2(x, y);
+                if (any(greaterThanEqual(uvec2(cell), ssdoSize())))
+                {
+                    continue;
+                }
+                SsdoSample tap = results[filteredOffset() + uint(cell.y) * ssdoSize().x + uint(cell.x)];
+                if (tap.object != center.x)
+                {
+                    continue;
+                }
+                vec2 d = vec2(cell * 2 - xy) + vec2(tap.guide & 1u, (tap.guide >> 1) & 1u);
+                float w = exp2(-0.22 * dot(d, d)) * surfaceWeight(n, hit.w, tap);
+                accumulate(tap, w, sum, bounce);
+                total += w;
+            }
+        }
+        if (total > 0.0)
+        {
+            vec3 diffuse = unpackUnorm4x8(center.y).yzw;
+            visibility = sum / total;
+            bounce *= diffuse * diffuse / total;
+        }
+    }
+    if (visibilityOnly != 0u)
+    {
+        return visibility;
+    }
+    if (indirectOnly != 0u)
+    {
+        return bounce;
+    }
+    return hit.rgb + texelFetch(diffuseIbl, xy, 0).rgb * (visibility - 1.0) + bounce;
+}
+
 void main()
 {
     uvec2 local = gl_GlobalInvocationID.xy;
@@ -108,7 +150,11 @@ void main()
     vec3 rgb = hit.rgb;
     if (info.x == 0u)
     {
-        rgb = indirectOnly != 0u ? vec3(0) : decodeColor(outputColor[skyIndex]);
+        rgb = indirectOnly != 0u || visibilityOnly != 0u ? vec3(0) : decodeColor(outputColor[skyIndex]);
+    }
+    else if (giMode == 2u)
+    {
+        rgb = resolveSsdo(ivec2(xy), info, hit);
     }
     else if ((info.y >> 8) != 0u)
     {

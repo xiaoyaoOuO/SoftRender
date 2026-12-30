@@ -15,8 +15,15 @@ enum class AntiAliasingMode
 enum class GiMode
 {
     Off,
-    On,
+    Rsm,
+    Ssdo,
+};
+
+enum class GiPreview
+{
+    Composite,
     Indirect,
+    Visibility,
 };
 
 struct FrameInstance : MeshView
@@ -38,6 +45,8 @@ struct FrameInput
     float iblIntensity = 1.0f;
     AntiAliasingMode aa = AntiAliasingMode::Taa;
     GiMode gi = GiMode::Off;
+    GiPreview giPreview = GiPreview::Composite;
+    std::uint32_t ssdoSamples = 16;
     bool resetHistory = true;
     bool meshChanged = true; // 仅在增删对象或重建预设时重新上传局部几何。
 };

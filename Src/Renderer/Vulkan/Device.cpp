@@ -118,7 +118,7 @@ void SelectDevice(Device& target)
         else if (limits.maxPerStageDescriptorStorageBuffers < Render::BufferCount ||
                  limits.maxDescriptorSetStorageBuffers < Render::BufferCount)
         {
-            reason = "14 storage buffers per compute stage and descriptor set required";
+            reason = "15 storage buffers per compute stage and descriptor set required";
         }
         else if (limits.maxComputeWorkGroupInvocations < PIXEL_GROUP * PIXEL_GROUP ||
                  limits.maxComputeWorkGroupSize[0] < PIXEL_GROUP || limits.maxComputeWorkGroupSize[1] < PIXEL_GROUP)

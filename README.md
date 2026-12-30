@@ -1,6 +1,6 @@
 # SoftRender
 
-> 当前分支使用 Vulkan 硬件光栅化。请参考 [Windows 构建与运行说明](VULKAN.md)、[Android 工程说明](Platform/Android/README.md) 和 [验证记录](validation/Vulkan.md)。
+> 当前分支使用 Vulkan 硬件光栅化。请参考 [Windows 构建与运行说明](VULKAN.md)和 [Android 工程说明](Platform/Android/README.md)。
 
 SoftRender 是一个交互式渲染器。主相机、平行光阴影和局部光阴影使用 Vulkan 图形管线，由硬件完成三角形裁剪、光栅化、属性插值和深度测试。项目保留自研的材质与光照、逐像素透明合成、TAA 和 FXAA。
 
@@ -8,9 +8,9 @@ SoftRender 是一个交互式渲染器。主相机、平行光阴影和局部光
 
 平行光使用固定范围的 Shadow Map。选中 **Directional Light**，在 **Fixed shadow bounds** 勾选 **Show shadow bounds** 查看范围。移动、增删模型不会改变范围，框外仍受平行光照明。
 
-在 **Inspector → GI** 选择 **On**，查看主平行光通过地面给角色补光的效果。选择 **Indirect only** 可单独查看这次漫反射。默认关闭，详见 [RSM 全局光照](VULKAN.md#rsm-全局光照)。
+在 **Inspector → GI** 切换 **Off**（默认）、[RSM](VULKAN.md#rsm-全局光照) 和 [SSDO](VULKAN.md#ssdo-全局光照)。在 **GI preview** 选 **Indirect only** 单独查看反弹光。使用 SSDO 时，如有天空和漫反射 IBL，还可以选 **RGB visibility** 查看方向性遮蔽。
 
-在 **Scene → Preset → Cathedral** 打开教堂。保持初始机位，来回切换 **GI → Off / On**，观察右侧彩窗上方的拱顶、背光的石柱和中间过道。
+在 **Scene → Preset → Cathedral** 打开教堂。先看右侧背光的石柱和中间过道，再靠近左侧柱脚，转动相机让亮面出屏，对比地面反弹光的变化。
 
 在视口中左键点选物体，按 **M** 拖放、按 **R** 旋转，右键拖动转动相机。更多操作见[视口操作](VULKAN.md#视口操作)。用浏览器打开[四元数旋转交互讲解](Doc/Quaternion.html)，可以对比绕世界轴与局部轴旋转的区别，并跟着鼠标拖动过程查看对应源码。
 

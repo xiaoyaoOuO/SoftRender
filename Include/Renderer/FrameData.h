@@ -26,7 +26,9 @@ struct FrameHeader
     std::uint32_t useFxaa;
     float previousProjectionDepth;
     std::uint32_t shadowSlot, lightCount, refreshSky, hasBlend;
-    std::uint32_t giLight, indirectOnly, rsmView, padding;
+    std::uint32_t giLight, indirectOnly, rsmView, giMode;
+    glm::mat4 inverseViewProjection;
+    std::uint32_t visibilityOnly, ssdoSamples, padding[2];
 };
 
 struct Instance
@@ -36,8 +38,9 @@ struct Instance
 };
 
 static_assert(sizeof(Face) == 160 && offsetof(Face, object) == 144);
-static_assert(sizeof(FrameHeader) == 208 && offsetof(FrameHeader, jitter) == 160 &&
-              offsetof(FrameHeader, giLight) == 192);
+static_assert(sizeof(FrameHeader) == 288 && offsetof(FrameHeader, jitter) == 160 &&
+              offsetof(FrameHeader, giLight) == 192 && offsetof(FrameHeader, inverseViewProjection) == 208 &&
+              offsetof(FrameHeader, visibilityOnly) == 272);
 static_assert(sizeof(Instance) == 208 && offsetof(Instance, previousClip) == 128);
 
 std::vector<Face> PackMesh(const FrameInput& frame);

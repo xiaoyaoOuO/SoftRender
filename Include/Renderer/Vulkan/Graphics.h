@@ -15,15 +15,16 @@ public:
     Graphics& operator=(const Graphics&) = delete;
 
     void Initialize(VkPipelineLayout layout);
-    void Resize(VkCommandBuffer cmd, VkExtent2D size, uint32_t shadowSide, bool useRsm);
+    void Resize(VkCommandBuffer cmd, VkExtent2D size, uint32_t shadowSide, bool useRsm, bool useSsdo);
     void DrawShadow(VkCommandBuffer cmd, uint32_t vertices, VkBuffer depths, VkDeviceSize offset, uint32_t side) const;
     void DrawRsm(VkCommandBuffer cmd, uint32_t vertices) const;
-    void DrawScene(VkCommandBuffer cmd, uint32_t vertices, bool blend, bool gi, VkRect2D region) const;
+    void DrawScene(VkCommandBuffer cmd, uint32_t vertices, bool blend, bool useRsm, VkRect2D region) const;
 
     VkImageView RadianceDepth() const { return radiance.view; }
     VkImageView SurfaceChange() const { return surface.view; }
     VkImageView RsmFlux() const { return rsmFlux.view; }
     VkImageView RsmNormal() const { return rsmNormal.view ? rsmNormal.view : rsmFlux.view; }
+    VkImageView DiffuseIbl() const { return ssdoActive ? diffuseIbl.view : radiance.view; }
 
 private:
     struct Attachment
@@ -44,9 +45,12 @@ private:
     };
 
     Device& gpu;
-    Target scene, shadow, rsm;
-    Attachment depth, radiance, surface, shadowDepth;
+    Target scene, ssdoScene, shadow, rsm;
+    bool ssdoActive = false;
+    VkFormat iblFormat = VK_FORMAT_B10G11R11_UFLOAT_PACK32;
+    Attachment depth, radiance, surface, shadowDepth, diffuseIbl;
     Attachment rsmDepth, rsmFlux, rsmNormal;
     VkPipeline opaquePipeline{}, blendPipeline{}, shadowPipeline{}, rsmPipeline{};
+    VkPipeline ssdoOpaquePipeline{}, ssdoBlendPipeline{};
 };
 }

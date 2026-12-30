@@ -624,11 +624,22 @@ void SceneEditor::Draw(World& world, std::uint64_t frameTexture, int renderWidth
         world.SetAntiAliasingMode(static_cast<AntiAliasingMode>(aaMode));
     }
     int giMode = static_cast<int>(world.GetGiMode());
-    if (ImGui::Combo("GI", &giMode, "Off\0On\0Indirect only\0"))
+    if (ImGui::Combo("GI", &giMode, "Off\0RSM\0SSDO\0"))
     {
         world.SetGiMode(static_cast<GiMode>(giMode));
     }
-    ImGui::SetItemTooltip("One diffuse bounce from the main directional light.");
+    ImGui::SetItemTooltip("RSM bounces the main directional light. SSDO uses visible surfaces and directional occlusion.");
+    if (world.GetGiMode() != GiMode::Off)
+    {
+        int preview = static_cast<int>(world.GetGiPreview());
+        const char* options = world.CanPreviewVisibility() ?
+            "Composite\0Indirect only\0RGB visibility\0" : "Composite\0Indirect only\0";
+        if (ImGui::Combo("GI preview", &preview, options))
+        {
+            world.SetGiPreview(static_cast<GiPreview>(preview));
+        }
+        ImGui::SetItemTooltip("RGB visibility requires SSDO, sky and diffuse IBL. White means fully visible.");
+    }
     DrawInspector(world);
     ImGui::EndChild();
 
